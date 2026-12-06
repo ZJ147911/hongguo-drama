@@ -173,7 +173,7 @@ test('下载进度不结束请求，取消后忽略晚到进度', async () => {
   context.__nativeProgress(requestId,100,1000);assert.equal(changes.length,1);
 });
 
-test('手机播放器常用倍速直接选择，选集复用底部面板；桌面保留原操作', async () => {
+test('手机播放器用下拉框选择倍速，桌面用当前倍速按钮打开菜单', async () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
   const result = await esbuild.build({ ...buildOptions, entryPoints: [path.join(__dirname, '../../src/components/PlayerControls.jsx')],
@@ -191,10 +191,11 @@ test('手机播放器常用倍速直接选择，选集复用底部面板；桌�
   const mobile = renderToStaticMarkup(React.createElement(context.module.exports.default, props));
   assert.match(mobile, /<select[^>]*aria-label="播放速度"/);
   assert.match(mobile, /value="1.75" selected=""/);
-  assert.doesNotMatch(mobile, /增加播放速度/);
+  assert.doesNotMatch(mobile, /<button[^>]*aria-label="播放速度/);
   context.window.electronAPI.platform = 'darwin';
   const desktop = renderToStaticMarkup(React.createElement(context.module.exports.default, props));
-  assert.match(desktop, /增加播放速度/);
+  assert.match(desktop, /<button[^>]*aria-label="播放速度 1\.75×"[^>]*aria-haspopup="dialog"[^>]*>1\.75×<\/button>/);
+  assert.doesNotMatch(desktop, /<select[^>]*aria-label="播放速度"/);
 });
 
 test('共享MP4重建：前置索引调整媒体偏移，尾置索引保留原偏移', () => {

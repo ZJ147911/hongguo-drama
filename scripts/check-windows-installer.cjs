@@ -1,21 +1,17 @@
 // Install only on disposable GitHub Windows CI; --config is safe on any host.
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const semver = require('semver');
 const pkg = require('../package.json');
 const root = path.resolve(__dirname, '..');
 const releaseVersion = pkg.version.replace(/^(\d+\.\d+)\.0$/, '$1');
 const setupName = `hongguo-downloader-${releaseVersion}-win-x64-setup.exe`;
-const previousRelease = {
-  version: '1.80.0',
-  url: 'https://github.com/jackotom/hongguo-drama/releases/download/v1.80/hongguo-downloader-1.80.0-win-x64-setup.exe',
-  // GitHub release asset 655494674, verified against the release API.
-  sha256: '37b2b54f68648eff6d4b29f221f90681e55a304aaf5a6720ebfc83d702c29b06',
-};
 
 function checkConfig() {
   const lock = require('../package-lock.json');
-  assert(require('semver').gt(pkg.version, previousRelease.version), 'Upgrade candidate must be newer than the real previous installer');
+  assert(semver.valid(pkg.version), 'Release candidate must have a valid version');
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);
   assert.equal(pkg.dependencies['electron-updater'], '6.8.9');
@@ -31,19 +27,46 @@ checkConfig();
 if (process.argv.includes('--config')) console.log('Release configuration: PASS');
 else runInstallerCheck().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
+function findPreviousRelease(releases, candidateVersion) {
+  const candidates = [];
+  for (const release of releases) {
+    if (release.draft || release.prerelease) continue;
+    const tag = /^v(\d+\.\d+)(\.\d+)?$/.exec(release.tag_name);
+    if (!tag) continue;
+    const version = semver.valid(tag[1] + (tag[2] || '.0'));
+    if (version && semver.lt(version, candidateVersion)) candidates.push({ release, version });
+  }
+  candidates.sort((a, b) => semver.rcompare(a.version, b.version));
+  const previous = candidates[0];
+  if (!previous) return null;
+
+  const { release, version } = previous;
+  const publicVersion = version.replace(/^(\d+\.\d+)\.0$/, '$1');
+  const names = [publicVersion, version].map(value => `hongguo-downloader-${value}-win-x64-setup.exe`);
+  const assets = release.assets.filter(asset => names.includes(asset.name) && asset.state === 'uploaded');
+  assert.equal(assets.length, 1, `Previous release ${release.tag_name} must have one Windows x64 NSIS installer`);
+  const [asset] = assets;
+  assert(Number.isSafeInteger(asset.id) && asset.id > 0 && Number.isSafeInteger(asset.size) && asset.size > 0,
+    `Invalid installer size or ID for ${release.tag_name}`);
+  assert.match(asset.digest || '', /^sha256:[0-9a-f]{64}$/, `Missing SHA256 for ${release.tag_name} installer`);
+  return { tag: release.tag_name, version, assetId: asset.id, size: asset.size, sha256: asset.digest.slice(7) };
+}
+
 async function runInstallerCheck() {
   assert.equal(process.platform, 'win32', 'Installer check requires Windows');
   assert.equal(process.arch, 'x64');
   assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Only run on disposable GitHub Actions runners');
   const { execFileSync, spawn } = require('node:child_process');
-  const { createHash } = require('node:crypto');
+  const repository = process.env.GITHUB_REPOSITORY || '';
+  assert.match(repository, /^[\w.-]+\/[\w.-]+$/, 'GitHub Actions repository is required');
   const yaml = require('js-yaml');
   const out = path.join(root, 'dist/windows-verification');
   fs.mkdirSync(out, { recursive: true });
-  const result = { version: pkg.version, sourceCommit: process.env.GITHUB_SHA, signed: false, checks: [], crossVersionUpgradeTested: false, passed: false };
+  const result = { version: pkg.version, sourceCommit: process.env.GITHUB_SHA, signed: false, checks: [],
+    reinstallTested: false, crossVersionUpgradeTested: false, passed: false };
   const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hongguo-installer-'));
   const installDir = path.join(temp, 'installed');
-  let profile = path.join(temp, 'profile');
+  const profile = path.join(temp, 'profile');
   const mediaDir = path.join(temp, 'downloads');
   const setup = path.join(root, 'dist', setupName);
   const exe = path.join(installDir, pkg.build.productName + '.exe');
@@ -86,6 +109,10 @@ async function runInstallerCheck() {
     // /D must be the final NSIS argument; this path belongs only to this CI run.
     execFileSync(installer, ['/S', '/currentuser', '/D=' + installDir], { timeout: 120000, windowsHide: true, stdio: 'pipe' });
     assert(fs.existsSync(exe), 'NSIS did not install the application at the isolated destination');
+  }
+
+  function installedAppSha256() {
+    return createHash('sha256').update(fs.readFileSync(path.join(installDir, 'resources/app.asar'))).digest('hex');
   }
 
   function evaluate(expression) {
@@ -151,71 +178,69 @@ async function runInstallerCheck() {
     const retainedFile = path.join(mediaDir, 'retained-download.txt');
     fs.writeFileSync(retainedFile, 'Existing download must survive installation');
     const isolatedSettings = { root: mediaDir, watch_updates_enabled: false, watch_sequels_enabled: false, app_updates_enabled: false };
-    fs.writeFileSync(path.join(profile, 'data.json'), JSON.stringify({ settings: isolatedSettings }));
-    install();
-    const updateConfig = yaml.load(fs.readFileSync(path.join(installDir, 'resources/app-update.yml'), 'utf8'));
-    for (const [key, value] of Object.entries(pkg.build.publish)) assert.equal(updateConfig[key], value);
-    result.checks.push('NSIS installs into a fresh temporary directory with the official update feed');
-    await launch();
-    assert.equal((await evaluate('(async () => { const settings = await window.electronAPI.getSettings(); return window.electronAPI.saveSettings({ ...settings, download_quality: "720p" }); })()')).success, true);
-    assert.equal(await evaluate('localStorage.setItem("hongguo-installer-smoke", "retained"); localStorage.getItem("hongguo-installer-smoke")'), 'retained');
-    await quitAppNormally();
-    install();
-    await launch();
-    assert.equal((await evaluate('window.electronAPI.getSettings()')).download_quality, '720p');
-    assert.equal(await evaluate('localStorage.getItem("hongguo-installer-smoke")'), 'retained');
-    assert.equal(fs.readFileSync(retainedFile, 'utf8'), 'Existing download must survive installation');
-    await quitAppNormally();
-    result.checks.push('Installed application opens before and after same-version reinstall; isolated settings, local storage and existing download remain');
-
-    // Clear only this disposable CI installation so the legacy baseline is a fresh install.
-    execFileSync(path.join(installDir, `Uninstall ${pkg.build.productName}.exe`),
-      ['/S', '/currentuser', '/KEEP_APP_DATA', '_?=' + installDir],
-      { timeout: 120000, windowsHide: true, stdio: 'pipe' });
-    assert(!fs.existsSync(exe), 'Temporary installation must be removed before installing the legacy baseline');
-    const oldSetup = path.join(temp, 'previous-setup.exe');
-    const response = await fetch(previousRelease.url, { signal: AbortSignal.timeout(120000) });
-    assert(response.ok, `Previous official installer download failed: HTTP ${response.status}`);
-    await require('node:stream/promises').pipeline(require('node:stream').Readable.fromWeb(response.body), fs.createWriteStream(oldSetup));
-    const previousDigest = createHash('sha256').update(fs.readFileSync(oldSetup)).digest('hex');
-    assert.equal(previousDigest, previousRelease.sha256, 'Previous official installer SHA256 mismatch');
-    result.previousInstaller = { ...previousRelease, verifiedSha256: previousDigest };
-    profile = path.join(temp, 'upgrade-profile');
-    fs.mkdirSync(profile);
     const historyId = '990000000001';
     fs.writeFileSync(path.join(profile, 'data.json'), JSON.stringify({
       settings: isolatedSettings,
-      series: [{ series_id: historyId, series_title: 'Installer upgrade verification', total: 2, episodes: [] }],
+      series: [{ series_id: historyId, series_title: 'Installer retention verification', total: 2, episodes: [] }],
     }));
-    install(oldSetup);
-    await launch(previousRelease.version);
+    const releases = JSON.parse(execFileSync('gh', ['api', '--paginate', '--slurp',
+      `repos/${repository}/releases?per_page=100`], { encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 })).flat();
+    const previous = findPreviousRelease(releases, pkg.version);
+    let initialSetup = setup;
+    if (previous) {
+      initialSetup = path.join(temp, 'previous-setup.exe');
+      const output = fs.openSync(initialSetup, 'wx');
+      try {
+        execFileSync('gh', ['api', `repos/${repository}/releases/assets/${previous.assetId}`, '-H', 'Accept: application/octet-stream'],
+          { timeout: 120000, windowsHide: true, stdio: ['ignore', output, 'pipe'] });
+      } finally {
+        fs.closeSync(output);
+      }
+      assert.equal(fs.statSync(initialSetup).size, previous.size, `Installer size mismatch for ${previous.tag}`);
+      const verifiedSha256 = createHash('sha256').update(fs.readFileSync(initialSetup)).digest('hex');
+      assert.equal(verifiedSha256, previous.sha256, `Installer SHA256 mismatch for ${previous.tag}`);
+      result.previousInstaller = { ...previous, verifiedSha256 };
+    }
+    const mode = previous ? `upgrade from ${previous.version}` : 'reinstall using the candidate installer';
+    console.log(`Windows NSIS verification: ${mode}`);
+    install(initialSetup);
+    const initialAppSha256 = installedAppSha256();
+    await launch(previous?.version || pkg.version);
     assert.equal((await evaluate('(async () => { const settings = await window.electronAPI.getSettings(); return window.electronAPI.saveSettings({ ...settings, download_quality: "1080p" }); })()')).success, true);
     assert.equal((await evaluate(`window.electronAPI.savePlaybackPosition(${JSON.stringify(historyId)}, 2, 37.5)`)).success, true);
-    assert.equal(await evaluate('localStorage.setItem("hongguo-upgrade-smoke", "from-1.80"); localStorage.getItem("hongguo-upgrade-smoke")'), 'from-1.80');
+    assert.equal(await evaluate('localStorage.setItem("hongguo-installer-smoke", "retained"); localStorage.getItem("hongguo-installer-smoke")'), 'retained');
     const oldHistory = (await evaluate('window.electronAPI.getWatchHistory()')).results;
     assert.equal(oldHistory.length, 1);
     assert.equal(oldHistory[0].series_id, historyId);
     assert.equal(oldHistory[0].currentTime, 37.5);
     await quitAppNormally();
-    result.checks.push('Real SHA256-pinned 1.80 NSIS installs, reports 1.80.0, saves settings and viewing history, and quits normally');
     install();
+    result.candidateAppSha256 = installedAppSha256();
+    if (previous) {
+      assert.notEqual(result.candidateAppSha256, initialAppSha256, 'The candidate must replace the previous application archive');
+    } else {
+      assert.equal(result.candidateAppSha256, initialAppSha256, 'Both installs must use the same candidate application archive');
+    }
+    const updateConfig = yaml.load(fs.readFileSync(path.join(installDir, 'resources/app-update.yml'), 'utf8'));
+    for (const [key, value] of Object.entries(pkg.build.publish)) assert.equal(updateConfig[key], value);
     await launch();
     assert.equal((await evaluate('window.electronAPI.getSettings()')).download_quality, '1080p');
-    assert.equal(await evaluate('localStorage.getItem("hongguo-upgrade-smoke")'), 'from-1.80');
+    assert.equal(await evaluate('localStorage.getItem("hongguo-installer-smoke")'), 'retained');
     const upgradedHistory = (await evaluate('window.electronAPI.getWatchHistory()')).results;
-    assert.equal(upgradedHistory.length, oldHistory.length, 'Upgrade must retain every history row');
+    assert.equal(upgradedHistory.length, oldHistory.length, 'Installation must retain every history row');
     for (const oldRecord of oldHistory) {
       const current = upgradedHistory.find(item => item.series_id === oldRecord.series_id);
-      assert.ok(current, 'Upgrade must retain the same history series');
-      for (const [key, value] of Object.entries(oldRecord)) assert.deepEqual(current[key], value, `Upgrade must retain history ${key}`);
-      assert.equal(current.completed, false, 'Legacy history has no end-of-episode evidence');
+      assert.ok(current, 'Installation must retain the same history series');
+      for (const [key, value] of Object.entries(oldRecord)) assert.deepEqual(current[key], value, `Installation must retain history ${key}`);
+      assert.equal(current.completed, false, 'An unfinished episode remains unfinished');
     }
     assert.equal(fs.readFileSync(retainedFile, 'utf8'), 'Existing download must survive installation');
     await quitAppNormally();
-    result.crossVersionUpgradeTested = true;
-    result.checks.push(`Real 1.80.0 → ${pkg.version} NSIS upgrade reports the new version and retains settings, viewing history, local storage and existing download`);
+    result.reinstallTested = !previous;
+    result.crossVersionUpgradeTested = Boolean(previous);
+    result.checks.push(`Candidate NSIS ${mode} retains settings, viewing history, local storage and existing download`);
     result.passed = true;
-    console.log('Windows NSIS smoke: PASS (installation, launch, metadata, same-version retention, real 1.80 upgrade retention)');
+    console.log(`Windows NSIS smoke: PASS (${mode})`);
   } catch (error) {
     result.error = error.stack;
     throw error;

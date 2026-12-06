@@ -234,7 +234,7 @@ Ubuntu 24.04 安装 gcc-mingw-w64-x86-64、make、pkg-config 后运行 `bash scr
 - 构建产生的 ZIP 只作中间产物。正式更新 ZIP 必须从已完成 Developer ID 签名、Apple 公证与装订的最终 App 重新压缩，然后重算清单摘要；禁止沿用签名前的 ZIP、blockmap 或摘要。DMG 同样完成签名、公证、装订。
 - Windows `latest.yml` 仅指向同名 NSIS 安装包，保留 builder 生成的 SHA512、大小和 blockmap；复制上传不得再改名。安装版与便携版共享同一版本和数据格式。
 - Windows 尚无代码签名证书。SHA512 只验证下载与官方清单一致，不提供独立的发布者身份保证；不得主动关闭签名校验或声称已签名。
-- `node scripts/check-windows-installer.cjs --config` 可本机检查发行配置；不带参数仅允许一次性 GitHub Windows CI，检查安装包元数据、安装启动、同版本重装，以及固定摘要的真实官方 1.80 安装包覆盖升级与资料保留。该检查不等于应用内自动更新端到端或实体 Windows 验收。
+- `node scripts/check-windows-installer.cjs --config` 可本机检查发行配置。不带参数仅用于一次性 GitHub Windows CI。流程检查安装包元数据，并在当前仓库中查找早于候选包的最新正式版，校验其 Windows x64 安装包的大小和 SHA256 后测试覆盖升级。没有上个正式版本时，用本次候选包完成安装和同版本重装。两种流程均检查设置、观看记录、本地存储和已有文件的保留情况。
 - Draft 中先汇总四平台包、更新清单、准确对应源码和总校验文件，检查文件名/摘要/版本一致且各平台必要验收完成后一次发布为 latest；缺平台保留Draft。旧版 1.75 不具备下载安装能力，需要手动安装一次 1.80；后续支持自动更新的平台才使用应用内更新。
 
 ## 每次更新的版本与根目录一致性

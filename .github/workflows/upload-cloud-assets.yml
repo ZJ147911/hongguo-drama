@@ -28,19 +28,35 @@ on:
         type: string
         required: false
         default: ''
+      macos_acceptance_passed:
+        description: Confirm both DMGs from that run passed normal launch and real muted playback
+        type: boolean
+        default: false
+      publish_release:
+        description: Publish and set Latest after verifying all four cloud candidates and uploads
+        type: boolean
+        default: false
 
 permissions:
   actions: read
   contents: write
 
+concurrency:
+  group: draft-upload-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
 jobs:
   upload:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha }}
+          persist-credentials: false
 
       - name: Download verified cloud artifacts
         env:
@@ -48,9 +64,27 @@ jobs:
           WINDOWS_RUN_ID: ${{ inputs.windows_run_id }}
           LINUX_RUN_ID: ${{ inputs.linux_run_id }}
           MACOS_RUN_ID: ${{ inputs.macos_run_id }}
+          MACOS_ACCEPTANCE_PASSED: ${{ inputs.macos_acceptance_passed }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
+          verify_run() {
+            [[ "$1" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" |
+              jq -e --arg sha "$SOURCE_SHA" --arg workflow "$2" --arg repo "$GITHUB_REPOSITORY" \
+                '.head_sha == $sha and .path == $workflow and .head_repository.full_name == $repo and .conclusion == "success"' >/dev/null
+          }
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          verify_run "$WINDOWS_RUN_ID" .github/workflows/windows.yml
+          verify_run "$LINUX_RUN_ID" .github/workflows/linux.yml
+          if [ "$PUBLISH_RELEASE" = true ]; then test -n "$MACOS_RUN_ID"; fi
+          if [ -n "$MACOS_RUN_ID" ]; then
+            test "$MACOS_ACCEPTANCE_PASSED" = true
+            verify_run "$MACOS_RUN_ID" .github/workflows/macos.yml
+          fi
           mkdir -p cloud/windows cloud/linux cloud/macos cloud/publish
           gh run download "$WINDOWS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name windows-release-candidate --dir cloud/windows
+          gh run download "$WINDOWS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name windows-verification --dir cloud/windows-verification
           gh run download "$LINUX_RUN_ID" --repo "$GITHUB_REPOSITORY" --name linux-appimage-candidate --dir cloud/linux
           if [ -n "$MACOS_RUN_ID" ]; then
             gh run download "$MACOS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name macos-release-candidate --dir cloud/macos
@@ -60,53 +94,35 @@ jobs:
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
           VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           MACOS_RUN_ID: ${{ inputs.macos_run_id }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(tr -d '\r' < cloud/windows/SOURCE-SHA.txt)" = "$SOURCE_SHA"
-          test "$(cat cloud/linux/SOURCE-SHA.txt)" = "$SOURCE_SHA"
-          (cd cloud/windows && tr -d '\r' < WINDOWS-SHA256SUMS.txt | sha256sum -c -)
-          (cd cloud/linux && sed 's#  dist/#  #' LINUX-SHA256SUMS.txt | sha256sum -c -)
-
-          cp \
-            "cloud/windows/hongguo-downloader-$VERSION-win-x64.exe" \
-            "cloud/windows/hongguo-downloader-$VERSION-win-x64.zip" \
-            "cloud/windows/hongguo-downloader-$VERSION-win-x64-setup.exe" \
-            "cloud/windows/hongguo-downloader-$VERSION-win-x64-setup.exe.blockmap" \
-            "cloud/windows/latest.yml" \
-            "cloud/windows/hongguo-downloader-$VERSION-windows-source.zip" \
-            cloud/windows/ffmpeg-*-win-x64-corresponding-source.tar.gz \
-            cloud/windows/librempeg-*-win-x64-corresponding-source.tar.gz \
-            "cloud/linux/hongguo-downloader-$VERSION-linux-x64.AppImage" \
-            cloud/linux/ffmpeg-*-linux-x64-corresponding-source.tar.gz \
-            cloud/linux/librempeg-*-linux-x64-corresponding-source.tar.gz \
-            cloud/publish/
-
-          if [ -n "$MACOS_RUN_ID" ]; then
-            test "$(cat cloud/macos/SOURCE-SHA.txt)" = "$SOURCE_SHA"
-            (cd cloud/macos && sha256sum -c MACOS-arm64-SHA256SUMS.txt && sha256sum -c MACOS-x64-SHA256SUMS.txt)
-            cp \
-              "cloud/macos/Hongguo-$VERSION-mac-arm64.dmg" \
-              "cloud/macos/Hongguo-$VERSION-mac-x64.dmg" \
-              "cloud/macos/hongguo-downloader-$VERSION-mac-arm64.zip" \
-              "cloud/macos/hongguo-downloader-$VERSION-mac-x64.zip" \
-              "cloud/macos/latest-mac.yml" \
-              cloud/publish/
-            for src in cloud/macos/*corresponding-source.tar.gz; do
-              [ -f "$src" ] && cp "$src" cloud/publish/
-            done
-          fi
-
-          git archive --format=zip --output="cloud/publish/hongguo-drama-$VERSION-source.zip" "$SOURCE_SHA"
-          (cd cloud/publish && LC_ALL=C sha256sum * > SHA256SUMS.txt)
-          cat cloud/publish/SHA256SUMS.txt
+        run: python3 scripts/stage-cloud-release-assets.py
 
       - name: Upload directly from Actions to Draft Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx true
+          tags=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          target=$(awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref { sha = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : sha) }' <<< "$tags")
+          if [ -n "$target" ]; then test "$target" = "$SOURCE_SHA"; fi
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sc --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | first // empty')
+          if [ -z "$release" ]; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SOURCE_SHA" \
+              --title "红果短剧下载器 $RELEASE_TAG" --notes-file - <<'NOTES'
+          > **Android手机APK／Android TV版：** 请前往 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 下载。该项目独立维护；版本、兼容性与测试状态以该项目发布页为准，不计入本项目的四平台附件或验收。
+
+          Windows x64 安装版和便携版、Linux x64 AppImage、macOS Apple Silicon arm64 和 Intel x64。云端 macOS 构建为未签名版本。
+          NOTES
+            release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+              jq -sc --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | first')
+          fi
+          jq -e '.draft' <<< "$release" >/dev/null
+          test "${target:-$(jq -r '.target_commitish' <<< "$release")}" = "$SOURCE_SHA"
+          release_id=$(jq -er '.id' <<< "$release")
+          printf 'RELEASE_ID=%s\n' "$release_id" >> "$GITHUB_ENV"
           gh release upload "$RELEASE_TAG" cloud/publish/* --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Write upload receipt
@@ -116,9 +132,34 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           mkdir -p receipt
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,assets \
-            --jq '{tag: .tagName, sourceSha: "'"$SOURCE_SHA"'", assets: [.assets[] | {name, size, state}]}' > receipt/cloud-upload.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" |
+            jq -s 'add' > receipt/remote-assets.json
+          for file in cloud/publish/*; do
+            read -r digest _ < <(sha256sum "$file")
+            jq -e --arg name "${file##*/}" --arg digest "sha256:$digest" --argjson size "$(stat -c %s "$file")" \
+              'any(.[]; .name == $name and .digest == $digest and .size == $size and .state == "uploaded")' receipt/remote-assets.json >/dev/null
+          done
+          jq --arg tag "$RELEASE_TAG" --arg sha "$SOURCE_SHA" \
+            '{tag: $tag, sourceSha: $sha, assets: map({name, size, state, digest})}' receipt/remote-assets.json > receipt/cloud-upload.json
           cat receipt/cloud-upload.json
+
+      - name: Publish the verified four-platform Release
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          test -s cloud/publish/SHA256SUMS.txt
+          test "$(find cloud/publish -maxdepth 1 -type f | wc -l)" -eq "$(jq 'length' receipt/remote-assets.json)"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.draft' | grep -qx true
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          trap 'gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=true --latest=false' ERR
+          for file in cloud/publish/*; do
+            curl --fail --silent --show-error --location --range 0-0 --max-filesize 1048576 --retry 3 --max-time 30 --output /dev/null \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/${file##*/}"
+          done
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --latest
+          trap - ERR
 
       - uses: actions/upload-artifact@v4
         with:

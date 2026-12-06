@@ -59,12 +59,19 @@ test('Android library: details before episode playback, download selection and d
     deleteTaskWithFiles: async (...args) => { removed.push(args); return { success: true }; },
   });
   await downloads.flush();
+  const episodeButton = label => downloads.find(node => node.type === 'button' && node.props['aria-label'] === label);
+  const activeEpisode = `${tasks[0].title} · 下载中`;
+  const completedEpisode = `${tasks[1].title} · 已完成`;
+  assert.equal(episodeButton(activeEpisode).props['aria-pressed'], false);
+  assert.equal(episodeButton(completedEpisode).props['aria-pressed'], false);
+  episodeButton(activeEpisode).props.onClick(); await downloads.flush();
+  assert.equal(episodeButton(activeEpisode).props['aria-pressed'], true);
   assert(downloads.find(node => node.type === 'img' && node.props.src === 'https://example.invalid/poster.jpg'));
-  assert.equal(downloads.nodes().filter(node => String(node.props.className || '').startsWith('dm-task ')).length, 2);
   await downloads.find(node => node.props.title === '停止').props.onClick(); await downloads.flush();
   assert.deepEqual(stopped, ['active']);
-  downloads.button('已完成').props.onClick(); await downloads.flush();
+  episodeButton(completedEpisode).props.onClick(); await downloads.flush();
   downloads.find(node => node.props.title === '删除任务（可选是否同时删除本地文件）').props.onClick(); await downloads.flush();
+  assert.match(downloads.text(), /第\s*2\s*集任务/);
   assert(downloads.find(node => node.props.role === 'dialog'));
   assert.equal(removed.length, 0, 'opening confirmation cannot delete data');
   downloads.unmount();

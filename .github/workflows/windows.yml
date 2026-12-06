@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full frozen source SHA (required for build_only; must match the dispatched ref)
+        description: Optional full source SHA to verify against the selected ref at dispatch
         type: string
         default: ''
       skip_playback:
@@ -25,23 +25,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
+      - name: Verify requested source SHA
+        if: ${{ inputs.source_sha != '' }}
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$REQUESTED_SHA" != "$DISPATCH_SHA" ]]; then
+            echo 'source_sha must be the full SHA of the selected ref at dispatch' >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
       - name: Verify frozen source identity
         shell: bash
         env:
-          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
-          DISPATCH_SHA: ${{ github.sha }}
-          BUILD_ONLY: ${{ inputs.build_only || false }}
-          REQUESTED_SHA: ${{ inputs.source_sha }}
-        run: |
-          if [[ "$BUILD_ONLY" == true && ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'build_only requires a full frozen source_sha' >&2
-            exit 1
-          fi
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$SOURCE_SHA" = "$DISPATCH_SHA"
+          SOURCE_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - uses: actions/cache@v4
         id: media-cache
         with:
@@ -80,25 +82,17 @@ jobs:
   windows:
     needs: media
     runs-on: windows-2022
-    timeout-minutes: 25
+    # Leave time for packaging and evidence upload outside the two acceptance steps.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
       - name: Verify frozen source identity
         shell: bash
         env:
-          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
-          DISPATCH_SHA: ${{ github.sha }}
-          BUILD_ONLY: ${{ inputs.build_only || false }}
-          REQUESTED_SHA: ${{ inputs.source_sha }}
-        run: |
-          if [[ "$BUILD_ONLY" == true && ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'build_only requires a full frozen source_sha' >&2
-            exit 1
-          fi
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$SOURCE_SHA" = "$DISPATCH_SHA"
+          SOURCE_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -198,8 +192,9 @@ jobs:
             dist/*.yml
             dist/*.blockmap
           key: ${{ steps.app-cache.outputs.cache-primary-key }}
-      - name: Verify real portable App queue and playback, fresh NSIS install, reinstall and real 1.80 upgrade
+      - name: Verify real portable App queue and playback
         if: ${{ !inputs.build_only }}
+        timeout-minutes: 20
         env:
           HONGGUO_SKIP_PLAYBACK: ${{ inputs.skip_playback || false }}
         shell: pwsh
@@ -209,9 +204,13 @@ jobs:
           } else {
             node scripts/check-windows-release.cjs
           }
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/check-windows-installer.cjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          exit $LASTEXITCODE
+      - name: Verify NSIS installation and data retention
+        if: ${{ !inputs.build_only }}
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-windows-installer.cjs
       - name: Assemble Windows release assets
         shell: pwsh
         run: |

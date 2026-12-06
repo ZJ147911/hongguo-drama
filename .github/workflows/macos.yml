@@ -76,7 +76,9 @@ jobs:
           path: |
             build/ffmpeg/darwin-${{ matrix.arch }}
             build/ffmpeg/LIBREMPEG-*
-          key: macos-${{ matrix.arch }}-media-${{ hashFiles('scripts/setup-ffmpeg-mac.js', 'scripts/build-ffmpeg-source-mac.sh', 'scripts/build-ffmpeg-source-mac-x64.sh', 'scripts/build-librempeg-source.sh', 'scripts/librempeg-videotoolbox-prototype.patch') }}
+            build/ffmpeg/.source-build-${{ matrix.arch }}/archives
+            build/ffmpeg/.librempeg-build-${{ matrix.arch }}/artifacts/*corresponding-source.tar.gz
+          key: macos-${{ matrix.arch }}-media-v2-${{ hashFiles('scripts/setup-ffmpeg-mac.js', 'scripts/build-ffmpeg-source-mac.sh', 'scripts/build-ffmpeg-source-mac-x64.sh', 'scripts/build-librempeg-source.sh', 'scripts/librempeg-videotoolbox-prototype.patch') }}
 
       - name: Build macOS ${{ matrix.arch }} FFmpeg and Librempeg
         run: node scripts/setup-ffmpeg-mac.js "${{ matrix.arch }}"
@@ -114,12 +116,14 @@ jobs:
           test -x "$app_dir/Contents/Resources/bin/ffprobe"
           test -x "$app_dir/Contents/Resources/bin/librempeg"
           test -x "$app_dir/Contents/Resources/app.asar.unpacked/build/sdk-playback/darwin-$ARCH/hongguo-sdk-playback"
-          for src in "build/ffmpeg/.source-build-$ARCH/artifacts/"*corresponding-source.tar.gz \
-                     "build/ffmpeg/.librempeg-build-$ARCH/artifacts/"*corresponding-source.tar.gz; do
-            [ -f "$src" ] && cp "$src" "dist/stage-$ARCH/"
-          done
+          ffmpeg_build_script=scripts/build-ffmpeg-source-mac.sh
+          if [ "$ARCH" = x64 ]; then ffmpeg_build_script=scripts/build-ffmpeg-source-mac-x64.sh; fi
+          cp "$ffmpeg_build_script" "build/ffmpeg/.source-build-$ARCH/archives/"
+          tar -czf "dist/stage-$ARCH/ffmpeg-x264-mac-$ARCH-corresponding-source.tar.gz" \
+            -C "build/ffmpeg/.source-build-$ARCH/archives" .
+          cp "build/ffmpeg/.librempeg-build-$ARCH/artifacts/"*corresponding-source.tar.gz "dist/stage-$ARCH/"
           printf '%s\n' "$GITHUB_SHA" > "dist/stage-$ARCH/SOURCE-SHA.txt"
-          (cd "dist/stage-$ARCH" && shasum -a 256 Hongguo-*.dmg hongguo-downloader-*.zip SOURCE-SHA.txt > "MACOS-$ARCH-SHA256SUMS.txt")
+          (cd "dist/stage-$ARCH" && shasum -a 256 Hongguo-*.dmg hongguo-downloader-*.zip *corresponding-source.tar.gz SOURCE-SHA.txt > "MACOS-$ARCH-SHA256SUMS.txt")
           cat "dist/stage-$ARCH/MACOS-$ARCH-SHA256SUMS.txt"
 
       - uses: actions/upload-artifact@v4
@@ -173,6 +177,7 @@ jobs:
             const meta = { version: pkg.version, files, path: files[0].url, sha512: files[0].sha512, releaseDate: new Date().toISOString() };
             fs.writeFileSync("macos-stage/latest-mac.yml", yaml.dump(meta));
           '
+          (cd macos-stage && sha256sum latest-mac.yml > MACOS-UPDATE-SHA256SUMS.txt)
           cat macos-stage/latest-mac.yml
 
       - uses: actions/upload-artifact@v4
