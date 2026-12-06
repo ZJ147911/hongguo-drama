@@ -27,7 +27,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.source_sha || github.sha }}
 
@@ -40,12 +40,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$SOURCE_SHA" = "$DISPATCH_SHA"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -55,7 +55,7 @@ jobs:
             brew install pkg-config
           fi
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: sdk-cache
         with:
           path: build/sdk-playback/darwin-${{ matrix.arch }}/hongguo-sdk-playback
@@ -70,7 +70,7 @@ jobs:
           chmod 755 "build/sdk-playback/darwin-${{ matrix.arch }}/hongguo-sdk-playback"
           lipo "build/sdk-playback/darwin-${{ matrix.arch }}/hongguo-sdk-playback" -verify_arch "${{ matrix.lipo_arch }}"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         id: media-cache
         with:
           path: |
@@ -126,7 +126,7 @@ jobs:
           (cd "dist/stage-$ARCH" && shasum -a 256 Hongguo-*.dmg hongguo-downloader-*.zip *corresponding-source.tar.gz SOURCE-SHA.txt > "MACOS-$ARCH-SHA256SUMS.txt")
           cat "dist/stage-$ARCH/MACOS-$ARCH-SHA256SUMS.txt"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: macos-${{ matrix.arch }}-candidate
           path: dist/stage-${{ matrix.arch }}/
@@ -136,21 +136,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.source_sha || github.sha }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: macos-arm64-candidate
           path: macos-stage
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: macos-x64-candidate
           path: macos-stage
@@ -180,7 +180,7 @@ jobs:
           (cd macos-stage && sha256sum latest-mac.yml > MACOS-UPDATE-SHA256SUMS.txt)
           cat macos-stage/latest-mac.yml
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: macos-release-candidate
           path: macos-stage/

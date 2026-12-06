@@ -50,15 +50,18 @@ def main():
     version = os.environ['VERSION']
     require(re.fullmatch(r'\d+\.\d+', version) and os.environ['RELEASE_TAG'] == f'v{version}',
             'Release tag must match the two-part version')
-    require(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == source,
+    source_directory = Path(os.environ.get('SOURCE_DIRECTORY', '.'))
+    require(subprocess.check_output(['git', '-C', source_directory, 'rev-parse', 'HEAD'], text=True).strip() == source,
             'Checked-out source SHA mismatch')
-    package_version = json.loads(Path('package.json').read_text(encoding='utf-8'))['version']
+    package_version = json.loads((source_directory / 'package.json').read_text(encoding='utf-8'))['version']
     require(package_version == f'{version}.0', 'Package and release versions differ')
 
     cloud = Path('cloud')
     windows, linux, macos = (cloud / platform for platform in ('windows', 'linux', 'macos'))
+    include_linux = bool(os.environ.get('LINUX_RUN_ID'))
     include_macos = bool(os.environ.get('MACOS_RUN_ID'))
-    for directory in (windows, linux, macos) if include_macos else (windows, linux):
+    directories = [windows] + ([linux] if include_linux else []) + ([macos] if include_macos else [])
+    for directory in directories:
         require((directory / 'SOURCE-SHA.txt').read_text(encoding='utf-8-sig').strip() == source,
                 f'Source SHA mismatch: {directory}')
 
@@ -66,9 +69,6 @@ def main():
     require(playback.get('playbackTested') is True and playback.get('appDownloadQueue', {}).get('tested') is True,
             'Windows candidate requires real App downloads and playback')
     verify_receipt(cloud / 'windows-verification/installer-result.json', source, package_version)
-    linux_playback = verify_receipt(linux / 'linux-verification/appimage-result.json', source, package_version)
-    require(len(linux_playback.get('realPlayback', {}).get('states', [])) == 2,
-            'Linux candidate requires playback of both episodes')
 
     prefix = f'hongguo-downloader-{version}'
     tools = ('ffmpeg', 'librempeg')
@@ -76,12 +76,18 @@ def main():
         f'{prefix}-win-x64.exe', f'{prefix}-win-x64.zip', f'{prefix}-win-x64-setup.exe',
         f'{prefix}-win-x64-setup.exe.blockmap', f'{prefix}-windows-source.zip', 'latest.yml',
     )] + [media_source(windows, f'{tool}-*-win-x64-corresponding-source.tar.gz') for tool in tools]
-    linux_files = [linux / f'{prefix}-linux-x64.AppImage'] + [
-        media_source(linux, f'{tool}-*-linux-x64-corresponding-source.tar.gz') for tool in tools
-    ]
     verify_assets(windows, 'WINDOWS-SHA256SUMS.txt', windows_files)
-    verify_assets(linux, 'LINUX-SHA256SUMS.txt', linux_files)
-    files = windows_files + linux_files
+    files = windows_files
+
+    if include_linux:
+        linux_playback = verify_receipt(linux / 'linux-verification/appimage-result.json', source, package_version)
+        require(len(linux_playback.get('realPlayback', {}).get('states', [])) == 2,
+                'Linux candidate requires playback of both episodes')
+        linux_files = [linux / f'{prefix}-linux-x64.AppImage'] + [
+            media_source(linux, f'{tool}-*-linux-x64-corresponding-source.tar.gz') for tool in tools
+        ]
+        verify_assets(linux, 'LINUX-SHA256SUMS.txt', linux_files)
+        files.extend(linux_files)
 
     if include_macos:
         for arch in ('arm64', 'x64'):
@@ -99,8 +105,8 @@ def main():
     for file in files:
         shutil.copyfile(file, publish / file.name)
     archive = publish / f'hongguo-drama-{version}-source.zip'
-    subprocess.run(['git', 'archive', '--format=zip', f'--output={archive}', source], check=True)
-    if include_macos:
+    subprocess.run(['git', '-C', source_directory, 'archive', '--format=zip', f'--output={archive.resolve()}', source], check=True)
+    if include_linux and include_macos:
         manifest = ''.join(f'{sha256(file)}  {file.name}\n' for file in sorted(publish.iterdir()))
         (publish / 'SHA256SUMS.txt').write_text(manifest, encoding='utf-8', newline='\n')
 

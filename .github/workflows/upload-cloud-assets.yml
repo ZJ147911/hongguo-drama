@@ -20,9 +20,9 @@ on:
         type: string
         required: true
       linux_run_id:
-        description: Successful Linux candidate run ID
+        description: Successful Linux candidate run ID (optional for a draft upload)
         type: string
-        required: true
+        default: ''
       macos_run_id:
         description: Optional successful macOS (arm64 + x64) candidate run ID
         type: string
@@ -53,9 +53,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.source_sha }}
+          path: release-source
           persist-credentials: false
 
       - name: Download verified cloud artifacts
@@ -76,8 +81,8 @@ jobs:
           }
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           verify_run "$WINDOWS_RUN_ID" .github/workflows/windows.yml
-          verify_run "$LINUX_RUN_ID" .github/workflows/linux.yml
-          if [ "$PUBLISH_RELEASE" = true ]; then test -n "$MACOS_RUN_ID"; fi
+          if [ -n "$LINUX_RUN_ID" ]; then verify_run "$LINUX_RUN_ID" .github/workflows/linux.yml; fi
+          if [ "$PUBLISH_RELEASE" = true ]; then test -n "$LINUX_RUN_ID" && test -n "$MACOS_RUN_ID"; fi
           if [ -n "$MACOS_RUN_ID" ]; then
             test "$MACOS_ACCEPTANCE_PASSED" = true
             verify_run "$MACOS_RUN_ID" .github/workflows/macos.yml
@@ -85,7 +90,9 @@ jobs:
           mkdir -p cloud/windows cloud/linux cloud/macos cloud/publish
           gh run download "$WINDOWS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name windows-release-candidate --dir cloud/windows
           gh run download "$WINDOWS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name windows-verification --dir cloud/windows-verification
-          gh run download "$LINUX_RUN_ID" --repo "$GITHUB_REPOSITORY" --name linux-appimage-candidate --dir cloud/linux
+          if [ -n "$LINUX_RUN_ID" ]; then
+            gh run download "$LINUX_RUN_ID" --repo "$GITHUB_REPOSITORY" --name linux-appimage-candidate --dir cloud/linux
+          fi
           if [ -n "$MACOS_RUN_ID" ]; then
             gh run download "$MACOS_RUN_ID" --repo "$GITHUB_REPOSITORY" --name macos-release-candidate --dir cloud/macos
           fi
@@ -95,7 +102,9 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          LINUX_RUN_ID: ${{ inputs.linux_run_id }}
           MACOS_RUN_ID: ${{ inputs.macos_run_id }}
+          SOURCE_DIRECTORY: release-source
         run: python3 scripts/stage-cloud-release-assets.py
 
       - name: Upload directly from Actions to Draft Release
@@ -161,7 +170,7 @@ jobs:
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --latest
           trap - ERR
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: cloud-release-upload-receipt
           path: receipt/cloud-upload.json
