@@ -4,10 +4,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const root = path.resolve(__dirname, '..');
 const executable = path.resolve(process.argv[2] || path.join(root,
   'build/sdk-playback/win32-x64/hongguo-sdk-playback.exe'));
+const rangeRetryDelays = [2000, 5000];
 
 async function main() {
   assert.equal(process.platform, 'win32');
@@ -24,23 +26,33 @@ async function main() {
       ? String(episode.content_type || series.content_type) : '1004';
     const args = ['--video', String(episode.vid), '--cache', cache];
     if (contentType !== '1004') args.push('--content-type', contentType);
-    const result = spawnSync(executable, args, {
-      encoding: 'utf8', timeout: 120000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
-    });
-    let payload;
-    try { payload = JSON.parse(result.stdout); } catch {}
-    if (result.status === 0 && payload?.ok === true && payload.model && typeof payload.userAgent === 'string') {
-      console.log(JSON.stringify({
-        passed: true, seriesId: String(series.series_id), episode: episode.vid_index,
-        vid: String(episode.vid), contentType, hasVideoList: !!payload.model.video_list,
+    for (let attempt = 0; ; attempt++) {
+      const result = spawnSync(executable, args, {
+        encoding: 'utf8', timeout: 120000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+      });
+      let payload;
+      try { payload = JSON.parse(result.stdout); } catch {}
+      if (result.status === 0 && payload?.ok === true && payload.model && typeof payload.userAgent === 'string') {
+        console.log(JSON.stringify({
+          passed: true, seriesId: String(series.series_id), episode: episode.vid_index,
+          vid: String(episode.vid), contentType, hasVideoList: !!payload.model.video_list, attempts: attempt + 1,
+        }));
+        return;
+      }
+      // Retry only the CDN range response. The helper still verifies each input's digest.
+      const retryDelay = rangeRetryDelays[attempt];
+      if (retryDelay && result.status === 1 && payload?.ok === false && payload.stage === 'assets'
+        && payload.error === 'SdkAssetsError: sdk-material-range-unavailable') {
+        console.warn(`SDK material range unavailable on attempt ${attempt + 1}; retrying in ${retryDelay / 1000}s`);
+        await delay(retryDelay);
+        continue;
+      }
+      throw new Error(JSON.stringify({
+        seriesId: String(series.series_id), episode: episode.vid_index, contentType, attempts: attempt + 1,
+        status: result.status, signal: result.signal || null, stage: payload?.stage || '',
+        error: payload?.error || result.error?.code || String(result.stderr || '').replace(/\s+/g, ' ').trim().slice(0, 1200),
       }));
-      return;
     }
-    throw new Error(JSON.stringify({
-      seriesId: String(series.series_id), episode: episode.vid_index, contentType,
-      status: result.status, signal: result.signal || null, stage: payload?.stage || '',
-      error: payload?.error || String(result.stderr || '').replace(/\s+/g, ' ').trim().slice(0, 1200),
-    }));
   } finally {
     fs.rmSync(cache, { recursive: true, force: true });
   }

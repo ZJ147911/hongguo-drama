@@ -4,6 +4,9 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
+const FAST_CONVERSION_TIMEOUT_MS = 8 * 60 * 1000;
+const FAST_CONVERSION_STALL_MS = 2 * 60 * 1000;
+
 function assertOrder(events, tasks, expected, kind) {
   const order = events.filter(event => event.kind === kind).map(event => tasks.find(task => task.id === event.id)?.hongguoInfo.vid_index);
   assert.deepEqual(order, expected, kind + ' must follow episode order');
@@ -36,14 +39,20 @@ function assertFastTrial(metadata, notices) {
   assert.equal(metadata.success, true, 'The actual App fast conversion must succeed');
   assert.equal(metadata.fastConversion, true, 'The actual conversion must use the enabled high-performance setting');
   assert.notEqual(metadata.cached, true, 'A previous cache cannot prove a new fast conversion');
-  assert(['h264_nvenc', 'libx264'].includes(metadata.encoder), 'Windows must report the actual NVIDIA or software encoder');
-  const hardwareUsed = metadata.encoder === 'h264_nvenc';
+  assert(['h264_nvenc', 'h264_amf', 'libx264'].includes(metadata.encoder), 'Windows must report the actual NVIDIA, AMD, or software encoder');
+  const hardwareUsed = metadata.encoder !== 'libx264';
   if (hardwareUsed) assert(!metadata.hardwareFallbackReason, 'Successful GPU encoding must not claim software fallback');
   else assert(['unavailable', 'encoder-failed'].includes(metadata.hardwareFallbackReason), 'CPU encoding must explicitly explain hardware fallback');
   const expectedNotice = hardwareUsed ? '正在使用显卡加速转换'
     : metadata.hardwareFallbackReason === 'unavailable' ? '显卡加速不可用，已回退CPU转换' : '显卡加速失败，已回退CPU转换';
   assert.equal(notices.at(-1), expectedNotice, 'Progress must honestly report GPU use or the actual CPU fallback');
   return { hardwareUsed, notice: expectedNotice };
+}
+
+function fastConversionTimeout(now, startedAt, lastProgressAt) {
+  if (now - startedAt >= FAST_CONVERSION_TIMEOUT_MS) return 'exceeded the 8-minute limit';
+  if (now - lastProgressAt >= FAST_CONVERSION_STALL_MS) return 'made no progress for 2 minutes';
+  return null;
 }
 
 module.exports = async function checkDownloads({ evaluate, result, dataFile, mediaDir, series, episodes, ffprobe, ffmpeg, delay }) {
@@ -91,6 +100,7 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
     return true;
   })()`);
   result.stage = 'app-download-submit-and-pause';
+  console.log('Testing the real two-episode App queue, pause and resume');
   await beginPhase(false);
   const submitted = await api(`(async () => {
     const submission = await window.electronAPI.hongguoDownloadBatch(${JSON.stringify({ seriesId: series.series_id, seriesTitle: series.series_title, episodes, quality: '1080p' })});
@@ -114,6 +124,7 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
   receipt.phases.push({ action: 'resume-pause', started: assertOrder(events, tasks, [expected[0]], 'started'), completed: assertOrder(events, tasks, [], 'completed') });
 
   result.stage = 'app-download-retry-reversed';
+  console.log('Waiting for both real downloads after reversed queue retry');
   await beginPhase(false);
   const retried = await api(`window.electronAPI.retryTasks(${JSON.stringify(ids)})`);
   assert.equal(retried.success, true);
@@ -135,12 +146,12 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
     .map(episode => ({ index: episode.vid_index, status: episode.status, fileUrl: episode.fileUrl }));
   receipt.sourceProviders = tasks.map(task => ({ index: task.hongguoInfo.vid_index,
     provider: task.sourceProvider || '', sdkFailure: task.sdkFailure || null }));
-  assert.equal(receipt.sourceProviders.every(item => ['official', 'sdk'].includes(item.provider)), true,
-    'Fresh Windows acceptance downloads must record the actual V8/official or SDK provider: ' + JSON.stringify(receipt.sourceProviders));
+  assert.equal(receipt.sourceProviders.every(item => ['openhongguo', 'sdk', 'official'].includes(item.provider)), true,
+    'Fresh Windows acceptance downloads must record openhongguo, sdk, or official as the actual provider: ' + JSON.stringify(receipt.sourceProviders));
   const files = [];
   for (const episode of episodes) {
     const task = tasks.find(task => task.hongguoInfo.vid === episode.vid);
-    const probe = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', task.savePath], { encoding: 'utf8', windowsHide: true }));
+    const probe = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', task.savePath], { encoding: 'utf8', windowsHide: true, timeout: 30000 }));
     const video = probe.streams.find(stream => stream.codec_type === 'video');
     assert(video && video.width > 0 && video.height > 0 && Number(probe.format.duration) > 15, 'App must produce a full real episode');
     assert(probe.streams.some(stream => stream.codec_type === 'audio'));
@@ -152,39 +163,58 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
   }
   await api('window.__downloadAcceptance.dispose.forEach(remove => remove())');
   result.stage = 'app-fast-conversion-real-input';
-  const original = tasks.find(task => task.hongguoInfo.vid_index === expected[0]);
-  const originalMedia = receipt.media.find(media => media.taskId === original.id);
+  // Use the shorter full episode to limit CPU time on hosted Windows runners.
+  const originalMedia = receipt.media.reduce((shorter, media) => media.duration < shorter.duration ? media : shorter);
+  const original = tasks.find(task => task.id === originalMedia.taskId);
   const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const request = { requestId: 'windows-fast-conversion-' + original.id, filePath: original.savePath,
     seriesId: original.hongguoInfo.series_id, vid: original.hongguoInfo.vid,
     vidIndex: original.hongguoInfo.vid_index, force: false, quality: 'auto' };
-  const trial = receipt.fastConversionTrial = { tested: false, index: request.vidIndex, originalSha256: originalMedia.sha256 };
+  const trial = receipt.fastConversionTrial = { tested: false, index: request.vidIndex,
+    inputDurationSeconds: originalMedia.duration, originalSha256: originalMedia.sha256 };
+  console.log(`Testing fast conversion on a completed ${Math.round(trial.inputDurationSeconds)}-second App download`);
   try {
     const enabled = await api(`window.electronAPI.saveSettings({ fast_conversion: true })`);
     assert.equal(enabled.success, true);
     assert.equal((await api('window.electronAPI.getSettings()')).fast_conversion, true, 'High-performance setting must read back as boolean true');
-    await api(`(() => {
+    const startedAt = await api(`(() => {
       const request = ${JSON.stringify(request)};
-      const state = window.__fastConversionTrial = { done: false, result: null, notices: [] };
+      const startedAt = Date.now();
+      const state = window.__fastConversionTrial = { done: false, result: null, notices: [], percent: 0, lastProgressAt: startedAt };
       state.remove = window.electronAPI.onTranscodeProgress(event => {
-        if (event.requestId === request.requestId && event.notice && state.notices.at(-1) !== event.notice) state.notices.push(event.notice);
+        if (event.requestId !== request.requestId) return;
+        if (event.notice && state.notices.at(-1) !== event.notice) {
+          state.notices.push(event.notice);
+          state.percent = 0;
+          state.lastProgressAt = Date.now();
+        }
+        if (Number.isFinite(event.percent) && event.percent > state.percent) {
+          state.percent = event.percent;
+          state.lastProgressAt = Date.now();
+        }
       });
       window.electronAPI.transcodeForPlayback(request).then(result => {
         state.result = { success: result.success, cached: result.cached, fastConversion: result.fastConversion,
           encoder: result.encoder, hardwareFallbackReason: result.hardwareFallbackReason, size: result.size };
       }).catch(() => { state.result = { success: false }; }).finally(() => { state.done = true; });
-      return true;
+      return startedAt;
     })()`);
     let state;
-    const deadline = Date.now() + 180000;
-    while (Date.now() < deadline) {
-      state = await api('({ done: window.__fastConversionTrial.done, result: window.__fastConversionTrial.result, notices: window.__fastConversionTrial.notices })');
+    while (true) {
+      state = await api(`(() => {
+        const { done, result, notices, percent, lastProgressAt } = window.__fastConversionTrial;
+        return { done, result, notices, percent, lastProgressAt, now: Date.now() };
+      })()`);
+      trial.lastPercent = state.percent;
+      trial.notices = state.notices;
+      trial.elapsedSeconds = Math.round((state.now - startedAt) / 1000);
       if (state.done) break;
+      const timeout = fastConversionTimeout(state.now, startedAt, state.lastProgressAt);
+      if (timeout) {
+        await api(`(() => { window.electronAPI.cancelTranscodeForPlayback(${JSON.stringify(request)}).catch(() => {}); return true; })()`);
+        throw new Error(`Actual App high-performance conversion ${timeout} at ${trial.lastPercent}% after ${trial.elapsedSeconds}s (${trial.notices.at(-1) || 'no encoder notice'}); cancellation requested`);
+      }
       await delay(200);
-    }
-    if (!state?.done) {
-      await api(`(() => { window.electronAPI.cancelTranscodeForPlayback(${JSON.stringify(request)}).catch(() => {}); return true; })()`);
-      throw new Error('Actual App high-performance conversion exceeded 180 seconds; cancellation requested');
     }
     const actual = assertFastTrial(state.result, state.notices);
     const converted = path.join(path.dirname(dataFile), 'compat-cache', `${request.seriesId}_${String(request.vidIndex).padStart(3, '0')}.mp4`);
@@ -199,7 +229,7 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
     execFileSync(ffmpeg, ['-v', 'error', '-i', converted, '-t', '3', '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'], { windowsHide: true, timeout: 30000, stdio: 'pipe' });
     assert.equal(hash(original.savePath), originalMedia.sha256, 'High-performance conversion must preserve the original App download');
     Object.assign(trial, { tested: true, encoder: state.result.encoder, hardwareFallbackReason: state.result.hardwareFallbackReason || null,
-      ...actual, notices: state.notices, size: state.result.size, sha256: hash(converted), width: video.width, height: video.height,
+      ...actual, size: state.result.size, sha256: hash(converted), width: video.width, height: video.height,
       duration: Number(probe.format.duration), decodedSeconds: 3, originalUnchanged: true });
     result.checks.push('Final portable EXE high-performance setting: one registered real download converts through native IPC, reports actual GPU/CPU fallback, produces full H.264/AAC media, decodes three seconds and preserves the original');
   } finally {
@@ -210,7 +240,7 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
     trial.settingRestored = true;
   }
   receipt.tested = true;
-  result.checks.push('Final portable EXE native IPC: real two-episode queue used packaged SDK for both downloads; persistent pause/resume and reversed batch retry started/completed in episode order; completed tasks rebind to playable episode capabilities; exact temporary identities match disk, full media probes/decodes and cleans up');
+  result.checks.push('Final portable EXE native IPC: real two-episode queue recorded both providers; persistent pause/resume and reversed batch retry started/completed in episode order; completed tasks rebind to playable episode capabilities; exact temporary identities match disk, full media probes/decodes and cleans up');
   delete result.stage;
   return files;
 };
@@ -222,11 +252,15 @@ if (require.main === module) {
   assert.throws(() => assertOrder([...events].reverse(), tasks, [1, 2], 'started'), /must follow episode order/);
   assert.throws(() => assertOrder([...events, events[0]], tasks, [1, 2], 'started'), /must follow episode order/);
   assert.equal(assertFastTrial({ success: true, fastConversion: true, encoder: 'h264_nvenc' }, ['正在使用显卡加速转换']).hardwareUsed, true);
+  assert.equal(assertFastTrial({ success: true, fastConversion: true, encoder: 'h264_amf' }, ['正在使用显卡加速转换']).hardwareUsed, true);
   assert.equal(assertFastTrial({ success: true, fastConversion: true, encoder: 'libx264', hardwareFallbackReason: 'unavailable' }, ['显卡加速不可用，已回退CPU转换']).hardwareUsed, false);
   assert.equal(assertFastTrial({ success: true, fastConversion: true, encoder: 'libx264', hardwareFallbackReason: 'encoder-failed' }, ['正在使用显卡加速转换', '显卡加速失败，已回退CPU转换']).hardwareUsed, false);
   assert.throws(() => assertFastTrial({ success: true, fastConversion: true, encoder: 'libx264' }, []), /explicitly explain/);
   assert.throws(() => assertFastTrial({ success: true, fastConversion: true, encoder: 'h264_nvenc' }, []), /honestly report/);
   assert.throws(() => assertFastTrial({ success: true, fastConversion: true, encoder: 'h264_nvenc', cached: true }, ['正在使用显卡加速转换']), /previous cache/);
+  assert.equal(fastConversionTimeout(181000, 0, 180000), null, 'Progressing CPU conversion may exceed the previous 180-second cap');
+  assert.match(fastConversionTimeout(180000, 0, 60000), /no progress/);
+  assert.match(fastConversionTimeout(480000, 0, 479999), /8-minute limit/);
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hongguo-receipt-check-'));
   try {
     const directory = fs.mkdtempSync(path.join(root, '.hongguo-download-'));
@@ -243,5 +277,5 @@ if (require.main === module) {
     assert.throws(() => inspectReceipt({ ...record, identity: { ...record.identity, ino: Number(record.identity.ino) } }, task, root), /string/);
     assert.throws(() => inspectReceipt({ ...record, files: { 'input.enc.tmp': { ...record.files['input.enc.tmp'], ino: '9007199254740993' } } }, task, root), /must match/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
-  console.log('Windows download acceptance self-check: PASS (order/identity guards; GPU/CPU notice and metadata consistency; rejects silent fallback and cached proof)');
+  console.log('Windows download acceptance self-check: PASS (order, identity, GPU/CPU metadata and conversion time limits)');
 }
