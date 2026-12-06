@@ -7,7 +7,9 @@ const { spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const root = path.resolve(__dirname, '..');
-const executable = path.resolve(process.argv[2] || path.join(root,
+const cliArgs = process.argv.slice(2);
+const allowUnavailable = cliArgs.includes('--allow-material-unavailable');
+const executable = path.resolve(cliArgs.find(arg => !arg.startsWith('--')) || path.join(root,
   'build/sdk-playback/win32-x64/hongguo-sdk-playback.exe'));
 const rangeRetryDelays = [2000, 5000];
 
@@ -41,11 +43,20 @@ async function main() {
       }
       // Retry only the CDN range response. The helper still verifies each input's digest.
       const retryDelay = rangeRetryDelays[attempt];
-      if (retryDelay && result.status === 1 && payload?.ok === false && payload.stage === 'assets'
-        && payload.error === 'SdkAssetsError: sdk-material-range-unavailable') {
-        console.warn(`SDK material range unavailable on attempt ${attempt + 1}; retrying in ${retryDelay / 1000}s`);
-        await delay(retryDelay);
-        continue;
+      const rangeUnavailable = result.status === 1 && payload?.ok === false && payload.stage === 'assets'
+        && payload.error === 'SdkAssetsError: sdk-material-range-unavailable';
+      if (rangeUnavailable) {
+        if (retryDelay) {
+          console.warn(`SDK material range unavailable on attempt ${attempt + 1}; retrying in ${retryDelay / 1000}s`);
+          await delay(retryDelay);
+          continue;
+        }
+        if (allowUnavailable) {
+          console.log(JSON.stringify({ passed: false, skipped: true, stage: 'assets', attempts: attempt + 1,
+            reason: 'sdk-material-range-unavailable' }));
+          console.warn('SDK resolution was not verified because the material CDN did not serve the required ranges. Real packaged App download and playback must still pass.');
+          return;
+        }
       }
       throw new Error(JSON.stringify({
         seriesId: String(series.series_id), episode: episode.vid_index, contentType, attempts: attempt + 1,
