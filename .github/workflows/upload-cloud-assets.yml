@@ -116,23 +116,46 @@ jobs:
           tags=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
           target=$(awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref { sha = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : sha) }' <<< "$tags")
           if [ -n "$target" ]; then test "$target" = "$SOURCE_SHA"; fi
-          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -sc --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | first // empty')
+          title="红果短剧下载器 $RELEASE_TAG"
+          find_release() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+              jq -sc --arg tag "$RELEASE_TAG" --arg title "$title" '
+                [.[][] | select(.tag_name == $tag or (.draft and .name == $title and (.tag_name | startswith("untagged-"))))]
+                | if length > 1 then error("Multiple releases match the requested tag") else first // empty end'
+          }
+          release=$(find_release)
           if [ -z "$release" ]; then
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SOURCE_SHA" \
-              --title "红果短剧下载器 $RELEASE_TAG" --notes-file - <<'NOTES'
+            notes=$(cat <<'NOTES'
           > **Android手机APK／Android TV版：** 请前往 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 下载。该项目独立维护；版本、兼容性与测试状态以该项目发布页为准，不计入本项目的四平台附件或验收。
 
           Windows x64 安装版和便携版、Linux x64 AppImage、macOS Apple Silicon arm64 和 Intel x64。云端 macOS 构建为未签名版本。
           NOTES
-            release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-              jq -sc --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | first')
+          )
+            release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$RELEASE_TAG" -f target_commitish="$SOURCE_SHA" -F draft=true -f name="$title" -f body="$notes")
           fi
-          jq -e '.draft' <<< "$release" >/dev/null
-          test "${target:-$(jq -r '.target_commitish' <<< "$release")}" = "$SOURCE_SHA"
+          jq -e '.draft == true' <<< "$release" >/dev/null || { echo 'Release is not a draft' >&2; exit 1; }
+          test "${target:-$(jq -r '.target_commitish' <<< "$release")}" = "$SOURCE_SHA" || { echo 'Draft target SHA does not match the verified source' >&2; exit 1; }
           release_id=$(jq -er '.id' <<< "$release")
           printf 'RELEASE_ID=%s\n' "$release_id" >> "$GITHUB_ENV"
-          gh release upload "$RELEASE_TAG" cloud/publish/* --repo "$GITHUB_REPOSITORY" --clobber
+          assets=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" | jq -sc 'add')
+          for file in cloud/publish/*; do
+            name=${file##*/}
+            read -r digest _ < <(sha256sum "$file")
+            existing=$(jq -c --arg name "$name" '.[] | select(.name == $name)' <<< "$assets")
+            if [ -n "$existing" ]; then
+              jq -e --arg digest "sha256:$digest" --argjson size "$(stat -c %s "$file")" \
+                '.digest == $digest and .size == $size and .state == "uploaded"' <<< "$existing" >/dev/null ||
+                { echo "Draft already has different bytes for $name" >&2; exit 1; }
+              continue
+            fi
+            encoded_name=$(jq -nr --arg name "$name" '$name | @uri')
+            gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.draft' | grep -qx true
+            curl --fail-with-body --silent --show-error --max-time 120 \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$encoded_name" >/dev/null
+            echo "Uploaded $name"
+          done
 
       - name: Write upload receipt
         env:
@@ -157,11 +180,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           test -s cloud/publish/SHA256SUMS.txt
           test "$(find cloud/publish -maxdepth 1 -type f | wc -l)" -eq "$(jq 'length' receipt/remote-assets.json)"
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.draft' | grep -qx true
-          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -f tag_name="$RELEASE_TAG" -f target_commitish="$SOURCE_SHA" -F draft=false -f make_latest=false >/dev/null
           trap 'gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=true --latest=false' ERR
           for file in cloud/publish/*; do
             curl --fail --silent --show-error --location --range 0-0 --max-filesize 1048576 --retry 3 --max-time 30 --output /dev/null \
