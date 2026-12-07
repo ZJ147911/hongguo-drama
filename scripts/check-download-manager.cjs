@@ -53,7 +53,7 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
       hongguoInfo: { series_id: season, series_title: title, vid_index: episode },
     });
     const ui = mount({ getDownloadTasks: async () => [
-      taskOf('33', '太玄胎珠传第三十三季', 1, 'completed', 50),
+      taskOf('33', '太玄胎珠传第三十三季', 1, 'stopped', 50),
       taskOf('2', '太玄胎珠传第二季', 2, 'stopped', 10),
       taskOf('6', '太玄胎珠传第六季', 1, 'downloading', 30),
       taskOf('2', '太玄胎珠传第二季', 1, 'stopped', 20),
@@ -61,7 +61,7 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     await ui.flush();
     const titles = () => ui.nodes().filter(node => node.props.className === 'dm-episode-title').map(node => node.props.title);
     const order = ['太玄胎珠传第二季', '太玄胎珠传第六季', '太玄胎珠传第三十三季'];
-    const selectProject = title => ui.find(node => node.props['aria-label'] === `选择《${title}》的全部任务`);
+    const selectProject = title => ui.find(node => node.props['aria-label'] === `选择《${title}》的全部未下载任务`);
     const sort = value => {
       ui.find(node => node.props.className?.includes('dm-project-sort-select')).props.onChange({ target: { value } });
       ui.render();
@@ -69,7 +69,7 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     const checkedRows = () => rows(ui).filter(node => node.props['aria-pressed']).map(node => node.props['aria-label']);
     assert.deepEqual(titles(), order);
     assert.match(rows(ui)[0].props['aria-label'], /第二季 第1集/);
-    assert.ok(ui.nodes().filter(node => node.props.className === 'dm-episode-group').every(node => !node.props.open));
+    assert.ok(ui.nodes().filter(node => node.props.className === 'dm-project-episodes').every(node => node.props.hidden));
     selectProject(order[0]).props.onChange({ target: { checked: true } });
     selectProject(order[2]).props.onChange({ target: { checked: true } });
     ui.render();
@@ -80,7 +80,7 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     sort('recent');
     assert.deepEqual(titles(), [order[2], order[1], order[0]]);
     sort('status');
-    assert.deepEqual(titles(), [order[1], order[0], order[2]]);
+    assert.deepEqual(titles(), [order[1], order[2], order[0]]);
 
     rows(ui).find(node => node.props['aria-label'].includes('第二季 第1集')).props.onClick();
     ui.render();
@@ -362,6 +362,51 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     assert.ok(ui.text().includes('无需勾选任务')); const merge = ui.button('合并整部剧'); assert.ok(merge); assert.equal(!!merge.props.disabled, false);
     merge.props.onClick(); ui.render(); assert.ok(ui.text().includes('《整部示例剧》')); assert.ok(ui.text().includes('全部已下载分集'));
     await ui.button('智能快速合并').props.onClick(); await ui.flush(); assert.equal(sent[0], 'A'); assert.equal(sent[2].compatible, false); ui.unmount();
+  });
+  await test('download sections and merge status follow the selected project', async () => {
+    const tasks = [
+      { ...task(1, 'completed'), hongguoInfo: { series_id: 'A', series_title: '甲剧', vid_index: 1 } },
+      { ...task(2, 'pending'), hongguoInfo: { series_id: 'A', series_title: '甲剧', vid_index: 2 } },
+      { ...task(3, 'completed'), hongguoInfo: { series_id: 'B', series_title: '乙剧', vid_index: 1 } },
+      { ...task(4, 'stopped'), hongguoInfo: { series_id: 'C', series_title: '丙剧', vid_index: 1 } },
+    ];
+    let submitted;
+    const ui = mount({
+      getDownloadTasks: async () => tasks,
+      getSeriesList: async () => [{ series_id: 'B', series_title: '乙剧' }, { series_id: 'A', series_title: '甲剧' }],
+      getMergeTasks: async () => [
+        { id: 'gone', seriesId: 'B', status: 'completed', total: 3, outputAvailable: false },
+        { id: 'exists', seriesId: 'A', status: 'completed', total: 1, outputAvailable: true },
+      ],
+      mergeSeries: async (...args) => {
+        submitted = args;
+        return { success: true, count: 1, totalBytes: 1000 };
+      },
+    });
+    await ui.flush();
+    const section = label => ui.find(node => node.type === 'section' && node.props['aria-label'] === label);
+    const checkbox = (title, label) => ui.find(node => node.props['aria-label'] === `选择《${title}》的全部${label}任务`);
+    assert.equal(section('已下载').children.filter(node => node?.props?.className === 'dm-project').length, 2);
+    assert.equal(section('未下载').children.filter(node => node?.props?.className === 'dm-project').length, 2);
+    const statuses = ui.nodes().filter(node => node.props.className?.startsWith('dm-merge-status')).map(node => node.children[0]);
+    for (const status of ['已合并 1 集', '未合并', '合集文件缺失']) assert.ok(statuses.includes(status));
+    checkbox('甲剧', '已下载').props.onChange({ target: { checked: true } });
+    ui.render();
+    assert.equal(checkbox('甲剧', '未下载').props.checked, false);
+    checkbox('甲剧', '未下载').props.onChange({ target: { checked: true } });
+    ui.render();
+    assert.equal(ui.button('合并整部剧').props.disabled, false);
+    checkbox('乙剧', '已下载').props.onChange({ target: { checked: true } });
+    ui.render();
+    assert.equal(ui.button('合并整部剧').props.disabled, true);
+    checkbox('乙剧', '已下载').props.onChange({ target: { checked: false } });
+    ui.render();
+    ui.button('合并整部剧').props.onClick();
+    ui.render();
+    assert.ok(ui.text().includes('《甲剧》'));
+    await ui.button('智能快速合并').props.onClick();
+    assert.equal(submitted[0], 'A');
+    ui.unmount();
   });
   await test('whole-series 1080P merge keeps the dialog and supports fallback modes', async () => {
     let resolveHigh;

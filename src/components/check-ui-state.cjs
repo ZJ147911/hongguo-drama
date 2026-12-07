@@ -1580,10 +1580,10 @@ async function mount(file, api, props = {}, storage = null) {
     });
     await ui.flush();
     const tile = title => ui.find(n => n.type === 'button' && n.props['aria-label']?.startsWith(title));
-    const grid = ui.find(n => n.props.className === 'dm-episode-grid');
-    assert.equal(grid.children.length, 607, 'all episodes are available in one grid');
+    const grids = ui.nodes().filter(n => n.props.className === 'dm-episode-grid');
+    assert.deepEqual(grids.map(grid => grid.children.length), [606, 1], 'downloaded and outstanding episodes have separate grids');
     const queueBar = ui.find(n => n.props.className === 'dm-queue-bar');
-    assert.ok(queueBar && ui.nodes().indexOf(queueBar) > ui.nodes().indexOf(grid), 'download queue follows the episode grid');
+    assert.ok(queueBar && ui.nodes().indexOf(queueBar) > ui.nodes().indexOf(grids.at(-1)), 'download queue follows both episode grids');
     assert.equal(ui.button('下一页'), undefined);
     ui.button('全选').props.onClick(); ui.render();
     assert.equal(tile('短剧第 607 集').props['aria-pressed'], true);

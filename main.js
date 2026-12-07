@@ -2462,7 +2462,18 @@ ipcMain.handle('open-episode-external', async (_event, seriesId, vidIndex) => {
   }
 });
 
-ipcMain.handle('get-merge-tasks', async () => mergeTasks.map(({ child, ...rest }) => rest));
+ipcMain.handle('get-merge-tasks', async () => {
+  const deadline = Date.now() + SERIES_SCAN_REACHABILITY_MS;
+  return Promise.all(mergeTasks.map(async ({ child, ...task }) => {
+    if (task.status !== 'completed') return task;
+    try {
+      const stat = task.output && await withDeadline(fsp.lstat(task.output), deadline);
+      return { ...task, outputAvailable: Boolean(stat && stat.isFile() && stat.size > 0) };
+    } catch (error) {
+      return { ...task, outputAvailable: error.code === 'ENOENT' ? false : null };
+    }
+  }));
+});
 
 function seriesDownloadDir(root, seriesId, seriesTitle, legacy = false) {
   const title = sanitizeFolderName(legacy ? seriesTitle : normalizeDownloadNumbers(seriesTitle)) || '未命名短剧';
