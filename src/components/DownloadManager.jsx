@@ -1,4 +1,5 @@
 import { t, useLanguage, getLanguage } from '../i18n';
+import { seasonTitle } from '../native/season-title.mjs';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import useDialogKeyboard from './useDialogKeyboard';
 import './DownloadManager.css';
@@ -28,20 +29,33 @@ const seriesKey = task => {
 };
 const seriesLabel = task => task.hongguoInfo?.series_title || task.title || task.filename || '';
 
-function sortTasks(list) {
-  const key = seriesKey;
+const compareProjectNames = (a, b) =>
+  a.base.localeCompare(b.base, 'zh-CN', { numeric: true }) || a.season - b.season;
+
+function sortTasks(list, projectSort) {
   const groups = new Map();
   for (const task of list) {
-    const group = groups.get(key(task)) || { rank: 99, time: 0 };
+    const key = seriesKey(task);
+    const group = groups.get(key) || { key, title: seasonTitle(seriesLabel(task)), rank: 99, time: 0, tasks: [] };
     group.rank = Math.min(group.rank, STATUS_ORDER[task.status] ?? 99);
     group.time = Math.max(group.time, task.startTime || 0);
-    groups.set(key(task), group);
+    group.tasks.push(task);
+    groups.set(key, group);
   }
-  return [...list].sort((a, b) => {
-    const ka = key(a), kb = key(b), ga = groups.get(ka), gb = groups.get(kb);
-    if (ka !== kb) return ga.rank - gb.rank || gb.time - ga.time || ka.localeCompare(kb, 'zh-CN', { numeric: true });
-    return (Number(a.hongguoInfo?.vid_index) || 0) - (Number(b.hongguoInfo?.vid_index) || 0) || (a.startTime || 0) - (b.startTime || 0);
+  const projects = [...groups.values()].sort((a, b) => {
+    const byName = compareProjectNames(a.title, b.title);
+    const byTime = b.time - a.time;
+    const byKey = a.key.localeCompare(b.key, 'zh-CN', { numeric: true });
+    switch (projectSort) {
+      case 'title-desc': return -byName || byKey;
+      case 'recent': return byTime || byName || byKey;
+      case 'status': return a.rank - b.rank || byTime || byKey;
+      default: return byName || byKey;
+    }
   });
+  return projects.flatMap(project => project.tasks.sort((a, b) =>
+    (Number(a.hongguoInfo?.vid_index) || 0) - (Number(b.hongguoInfo?.vid_index) || 0)
+    || (a.startTime || 0) - (b.startTime || 0)));
 }
 
 function fmtElapsed(seconds) {
@@ -83,6 +97,7 @@ function DownloadManager({ onNavigate, active = true }) {
   const [seriesFilter, setSeriesFilter] = useState('');
   const [orderVersion, setOrderVersion] = useState(0);
   const [loadError, setLoadError] = useState('');
+  const [projectSort, setProjectSort] = useState('title-asc');
   const toastTimerRef = useRef(null);
   const moreActionsRef = useRef(null);
   const mergeRequestRef = useRef(false);
@@ -303,6 +318,16 @@ function DownloadManager({ onNavigate, active = true }) {
   };
 
   const clearSelection = () => setSelected(new Set());
+  const selectProject = (projectTasks, checked) => {
+    setSelected(previous => {
+      const next = new Set(previous);
+      for (const task of projectTasks) {
+        if (checked) next.add(task.id);
+        else next.delete(task.id);
+      }
+      return next;
+    });
+  };
   const fmtSize = fmtBytes;
 
   /** 弹删除确认：默认只删记录，可勾选同时删除本地文件 */
@@ -479,7 +504,7 @@ function DownloadManager({ onNavigate, active = true }) {
   };
 
   // Progress updates change row values, not the established series/episode order.
-  const sortedIds = useMemo(() => sortTasks(tasks).map(task => task.id), [orderVersion]);
+  const sortedIds = useMemo(() => sortTasks(tasks, projectSort).map(task => task.id), [orderVersion, projectSort]);
   const taskById = useMemo(() => new Map(tasks.map(task => [task.id, task])), [tasks]);
   taskIndex.current = taskById;
   const seriesOptions = useMemo(() => {
@@ -492,8 +517,7 @@ function DownloadManager({ onNavigate, active = true }) {
       if (needsManualRetry(task)) group.failed++;
       groups.set(key, group);
     }
-    return [...groups.values()].sort((a, b) =>
-      a.label.localeCompare(b.label, 'zh-CN', { numeric:true }));
+    return [...groups.values()].sort((a, b) => compareProjectNames(seasonTitle(a.label), seasonTitle(b.label)));
   }, [tasks]);
   const activeSeries = seriesOptions.find(option => option.key === seriesFilter);
   const activeFilter = activeSeries?.key || '';
@@ -765,6 +789,18 @@ function DownloadManager({ onNavigate, active = true }) {
             </button>
           </div>
           <span>{t("共 ")}{scopedTasks.length}{t(" 项")}{selected.size > 0 && <> · {t("已选 {0} 项", [selected.size])}</>}</span>
+          {taskGroups.length > 1 && (
+            <label className="dm-project-sort">
+              {t("项目排序")}
+              <select className="input-field dm-project-sort-select" value={projectSort}
+                onChange={event => setProjectSort(event.target.value)}>
+                <option value="title-asc">{t("剧名和季号（升序）")}</option>
+                <option value="title-desc">{t("剧名和季号（降序）")}</option>
+                <option value="recent">{t("最近添加")}</option>
+                <option value="status">{t("按下载状态")}</option>
+              </select>
+            </label>
+          )}
         </div>
       )}
 
@@ -778,37 +814,49 @@ function DownloadManager({ onNavigate, active = true }) {
       ) : (
         <>
           <div key={activeFilter} className="dm-list" role="region" aria-label={t("下载任务")} tabIndex={0}>
-            {taskGroups.map(group => (
-              <details key={group.key} className="dm-episode-group" open={Boolean(activeFilter)}>
-                <summary className="dm-episode-summary">
-                  <span className="dm-episode-title" title={group.label}>{group.label}</span>
-                  <span className="dm-episode-count">{t("已完成 {0}/{1} 项", [group.completed, group.tasks.length])}</span>
-                  <ChevronDown size={16} aria-hidden="true" />
-                </summary>
-                <div className="dm-episode-grid">
-                  {group.tasks.map(task => {
-                    const isSelected = selected.has(task.id);
-                    const status = isWaitingRetry(task) ? 'pending' : task.status;
-                    const statusText = t(isWaitingRetry(task) ? '等待重试' : STATUS_TEXT[status] || status);
-                    const label = `${task.title || task.filename} · ${statusText}`;
-                    const number = Number(task.hongguoInfo?.vid_index);
-                    const hasNumber = Number.isInteger(number) && number > 0;
-                    return (
-                      <button type="button" key={task.id} aria-label={label} aria-pressed={isSelected} title={label}
-                        className={`ep-chip ep-${status}${isSelected ? ' ep-current' : ''}${hasNumber ? '' : ' dm-episode-wide'}`}
-                        onClick={() => {
-                          setInspectedTaskId(task.id);
-                          toggleSelect(task.id);
-                        }}>
-                        <span className="ep-num">{hasNumber ? t(number) : seriesLabel(task)}</span>
-                        {status === 'completed' && <Check size={11} className="ep-badge" aria-hidden="true" />}
-                        {status === 'downloading' && <span className="ep-progress" style={{ width: `${task.progress || 0}%` }} />}
-                      </button>
-                    );
+            {taskGroups.map(group => {
+              const checkedCount = group.tasks.filter(task => selected.has(task.id)).length;
+              const checked = checkedCount === group.tasks.length;
+              return (
+                <div key={group.key} className="dm-project">
+                  <label className="dm-project-check">
+                    <input type="checkbox" checked={checked}
+                      ref={input => { if (input) input.indeterminate = checkedCount > 0 && !checked; }}
+                      aria-label={t("选择《{0}》的全部任务", [group.label])}
+                      onChange={event => selectProject(group.tasks, event.target.checked)} />
+                  </label>
+                  <details className="dm-episode-group" open={Boolean(activeFilter)}>
+                    <summary className="dm-episode-summary">
+                      <span className="dm-episode-title" title={group.label}>{group.label}</span>
+                      <span className="dm-episode-count">{t("已完成 {0}/{1} 项", [group.completed, group.tasks.length])}</span>
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </summary>
+                    <div className="dm-episode-grid">
+                      {group.tasks.map(task => {
+                        const isSelected = selected.has(task.id);
+                        const status = isWaitingRetry(task) ? 'pending' : task.status;
+                        const statusText = t(isWaitingRetry(task) ? '等待重试' : STATUS_TEXT[status] || status);
+                        const label = `${task.title || task.filename} · ${statusText}`;
+                        const number = Number(task.hongguoInfo?.vid_index);
+                        const hasNumber = Number.isInteger(number) && number > 0;
+                        return (
+                          <button type="button" key={task.id} aria-label={label} aria-pressed={isSelected} title={label}
+                            className={`ep-chip ep-${status}${isSelected ? ' ep-current' : ''}${hasNumber ? '' : ' dm-episode-wide'}`}
+                            onClick={() => {
+                              setInspectedTaskId(task.id);
+                              toggleSelect(task.id);
+                            }}>
+                            <span className="ep-num">{hasNumber ? t(number) : seriesLabel(task)}</span>
+                            {status === 'completed' && <Check size={11} className="ep-badge" aria-hidden="true" />}
+                            {status === 'downloading' && <span className="ep-progress" style={{ width: `${task.progress || 0}%` }} />}
+                          </button>
+                        );
                   })}
                 </div>
-              </details>
-            ))}
+                </details>
+              </div>
+              );
+            })}
           </div>
           {task && (
               <div key={task.id} className="dm-task">

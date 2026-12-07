@@ -23,7 +23,7 @@ function mount(api = {}, props = {}) {
   const setTimer = (fn, delay, interval = false) => { const id = ++timerId; timers.set(id, { fn, delay, interval }); return id; };
   const module = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(`${__dirname}/../src/components/DownloadManager.jsx`, 'utf8'), { loader: 'jsx', format: 'cjs' }).code, {
-    module, exports: module.exports, require: name => name === '../i18n' ? { t: require('../src/i18n/translator.mjs').formatMessage, useLanguage() {}, getLanguage: () => 'zh-CN' } : name === 'react' ? react : name === './useDialogKeyboard' ? open => { dialogOpen = open; } : {}, window,
+    module, exports: module.exports, require: name => name === '../i18n' ? { t: require('../src/i18n/translator.mjs').formatMessage, useLanguage() {}, getLanguage: () => 'zh-CN' } : name === 'react' ? react : name === './useDialogKeyboard' ? open => { dialogOpen = open; } : name === '../native/season-title.mjs' ? require('../src/native/season-title.mjs') : {}, window,
     document: { ...domTarget('document'), querySelector: () => null }, console, setTimeout: (fn, delay) => setTimer(fn, delay), clearTimeout: id => timers.delete(id), setInterval: (fn, delay) => setTimer(fn, delay, true), clearInterval: id => timers.delete(id),
   });
   const render = () => { cursor = 0; tree = module.exports.default(props); const visit = node => { if (!node || typeof node !== 'object') return; if (node.props?.className === 'dm-more-actions' && node.props.ref) node.props.ref.current = moreActions; node.children?.forEach(visit); }; visit(tree); effects.splice(0).forEach(fn => fn()); };
@@ -47,6 +47,53 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
 (async () => {
   let failures = 0, passed = 0;
   const test = async (name, fn) => { if (process.argv[2] && !new RegExp(process.argv[2]).test(name)) return; try { await fn(); passed++; } catch (error) { failures++; console.error(`FAIL ${name}: ${error.stack}`); } };
+  await test('project sort uses numeric seasons and whole-project selection stays with task IDs', async () => {
+    const taskOf = (season, title, episode, status, startTime) => ({
+      ...task(episode, status), id: `${season}-${episode}`, title: `${title} 第${episode}集`, startTime,
+      hongguoInfo: { series_id: season, series_title: title, vid_index: episode },
+    });
+    const ui = mount({ getDownloadTasks: async () => [
+      taskOf('33', '太玄胎珠传第三十三季', 1, 'completed', 50),
+      taskOf('2', '太玄胎珠传第二季', 2, 'stopped', 10),
+      taskOf('6', '太玄胎珠传第六季', 1, 'downloading', 30),
+      taskOf('2', '太玄胎珠传第二季', 1, 'stopped', 20),
+    ] });
+    await ui.flush();
+    const titles = () => ui.nodes().filter(node => node.props.className === 'dm-episode-title').map(node => node.props.title);
+    const order = ['太玄胎珠传第二季', '太玄胎珠传第六季', '太玄胎珠传第三十三季'];
+    const selectProject = title => ui.find(node => node.props['aria-label'] === `选择《${title}》的全部任务`);
+    const sort = value => {
+      ui.find(node => node.props.className?.includes('dm-project-sort-select')).props.onChange({ target: { value } });
+      ui.render();
+    };
+    const checkedRows = () => rows(ui).filter(node => node.props['aria-pressed']).map(node => node.props['aria-label']);
+    assert.deepEqual(titles(), order);
+    assert.match(rows(ui)[0].props['aria-label'], /第二季 第1集/);
+    assert.ok(ui.nodes().filter(node => node.props.className === 'dm-episode-group').every(node => !node.props.open));
+    selectProject(order[0]).props.onChange({ target: { checked: true } });
+    selectProject(order[2]).props.onChange({ target: { checked: true } });
+    ui.render();
+    assert.equal(checkedRows().length, 3);
+    sort('title-desc');
+    assert.deepEqual(titles(), [...order].reverse());
+    assert.equal(checkedRows().length, 3);
+    sort('recent');
+    assert.deepEqual(titles(), [order[2], order[1], order[0]]);
+    sort('status');
+    assert.deepEqual(titles(), [order[1], order[0], order[2]]);
+
+    rows(ui).find(node => node.props['aria-label'].includes('第二季 第1集')).props.onClick();
+    ui.render();
+    const partlySelected = {};
+    selectProject(order[0]).props.ref(partlySelected);
+    assert.equal(partlySelected.indeterminate, true);
+    assert.equal(checkedRows().length, 2);
+    selectProject(order[0]).props.onChange({ target: { checked: false } });
+    ui.render();
+    assert.equal(checkedRows().length, 1);
+    assert.match(checkedRows()[0], /第三十三季/);
+    ui.unmount();
+  });
   await test('more menu dismisses outside, focus exit, Escape, window blur, actions and page exit', async () => {
     const ui = mount(); await ui.flush();
     for (const [scope, name] of [['document', 'pointerdown'], ['document', 'focusin'], ['window', 'blur']]) {
