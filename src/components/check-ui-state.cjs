@@ -1582,8 +1582,8 @@ async function mount(file, api, props = {}, storage = null) {
     const tile = title => ui.find(n => n.type === 'button' && n.props['aria-label']?.startsWith(title));
     const grids = ui.nodes().filter(n => n.props.className === 'dm-episode-grid');
     assert.deepEqual(grids.map(grid => grid.children.length), [606, 1], 'downloaded and outstanding episodes have separate grids');
-    const queueBar = ui.find(n => n.props.className === 'dm-queue-bar');
-    assert.ok(queueBar && ui.nodes().indexOf(queueBar) > ui.nodes().indexOf(grids.at(-1)), 'download queue follows both episode grids');
+    const detailActions = ui.find(n => n.props.className === 'dm-project-detail-actions');
+    assert.ok(detailActions.children.some(node => node?.props?.className === 'dm-queue-running'), 'download queue stays in the detail header');
     assert.equal(ui.button('下一页'), undefined);
     ui.button('全选').props.onClick(); ui.render();
     assert.equal(tile('短剧第 607 集').props['aria-pressed'], true);
@@ -1605,7 +1605,7 @@ async function mount(file, api, props = {}, storage = null) {
     assert.equal(ui.button('重试选中'), undefined);
     ui.unmount();
   });
-  await test('download manager prioritizes running merges and shows checking progress', async () => {
+  await test('download manager shows progress as a percentage on the merge project', async () => {
     let update;
     const tasks = [
       { id: 'history', seriesTitle: '已完成剧集', total: 40, done: 40, progress: 100, status: 'completed' },
@@ -1616,14 +1616,13 @@ async function mount(file, api, props = {}, storage = null) {
       onMergeProgress: fn => { update = fn; return () => {}; },
     });
     await ui.flush();
-    const progressBar = () => ui.find(node => node.props.role === 'progressbar');
-    assert.equal(ui.find(node => node.props.className === 'merge-list').children[0].props.className, 'merge-card merge-running');
-    assert.equal(progressBar().props['aria-valuenow'], 8);
-    assert.equal(progressBar().props['aria-label'], '检查分集');
+    const header = ui.find(node => node.props.className === 'dm-project-detail-heading');
+    assert.equal(header.children[0].props.title, '进行中的剧集');
+    assert.ok(ui.text().includes('检查分集 8%'));
+    assert.equal(ui.find(node => node.props.className === 'merge-list'), undefined);
     update({ id: 'm', stage: 'joining', progress: 35, done: 24 });
     ui.render();
-    assert.ok(ui.text().includes('24/72 集'));
-    assert.equal(progressBar().props['aria-valuenow'], 35);
+    assert.ok(ui.text().includes('正在合并 35%'));
     ui.unmount();
   });
   await test('app navigation keeps visited pages and marks background pages inactive', async () => {

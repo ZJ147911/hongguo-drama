@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const { seasonTitle } = require('../src/native/season-title.mjs');
 const { deferred, turn } = require('../src/native/hongguo-cancellation-fixture.cjs');
 
 function fixture(concurrency = 1) {
@@ -12,7 +13,7 @@ function fixture(concurrency = 1) {
     let now = 10000;
     const context = vm.createContext({ quitCleanup: null, downloadQueue: tasks, downloadTasks: [], activeDownloads: 0,
         MAX_CONCURRENT_DOWNLOADS: concurrency, runningDownloads: new Set(), runningDownloadPaths: new Set(), downloadRuns: new Map(),
-        repairTaskDestination() {}, saveDownloadTasks() {}, sendToRenderer() {}, hasCompleteTaskFile: () => true,
+        seasonTitle, repairTaskDestination() {}, saveDownloadTasks() {}, sendToRenderer() {}, hasCompleteTaskFile: () => true,
         ipcMain: { handle: (channel, fn) => handlers[channel] = fn }, console, Date: { now: () => now },
         executeDownload: task => { const pending = deferred(); started.push(task.id); running.push(pending); return pending.promise; },
         setTimeout: (fn, ms) => { const timer = { fn, at: now + ms, cleared: false, unref() {} }; timers.push(timer); return timer; },
@@ -22,8 +23,8 @@ function fixture(concurrency = 1) {
     vm.runInContext(main.slice(main.indexOf('function snapshotQueueTasks('), main.indexOf('// ===== 短剧档案')), context);
     vm.runInContext(main.slice(main.indexOf("ipcMain.handle('retry-task'"), main.indexOf('// ===== IPC：一键启动')), context);
     return { started, running, timers, handlers,
-        add(id, vid = id, seriesId, vidIndex) {
-            const task = { id, type: 'hongguo', hongguoInfo: { vid, series_id: seriesId, vid_index: vidIndex }, status: 'pending', savePath: id };
+        add(id, vid = id, seriesId, vidIndex, seriesTitle) {
+            const task = { id, type: 'hongguo', hongguoInfo: { vid, series_id: seriesId, vid_index: vidIndex, series_title: seriesTitle }, status: 'pending', savePath: id };
             context.downloadQueue.push(task); context.downloadTasks.unshift(task); return task;
         },
         pump() { vm.runInContext('pumpQueue()', context); },
@@ -39,36 +40,44 @@ test('a finished Hongguo download leaves one second before replacement even if t
     await h.advance(1); assert.deepEqual(h.started, ['1', '2']); await h.finish(1);
 });
 
-test('resume orders episodes within the existing series slots instead of reversing the whole queue', () => {
+test('resume dispatches the lowest seasons and episodes first, with ties in queue order', () => {
     const h = fixture();
-    for (const [id, sid, index] of [['a1', 'A', 1], ['b1', 'B', 1], ['a2', 'A', 2], ['b2', 'B', 2], ['a3', 'A', 3]]) {
-        h.add(id, id, sid, index).status = 'stopped';
+    const episodes = [
+        ['s2e2', 'S2', 2, '示例剧第二季'],
+        ['s2e10', 'S2', 10, '示例剧第二季'],
+        ['s10e1', 'S10', 1, '示例剧第10季'],
+        ['s2e2-other', 'S2_OTHER', '002', '另一部剧第2季'],
+        ['s1e9', 'S1', 9, '示例剧'],
+    ];
+    for (const [id, sid, index, title] of episodes) {
+        h.add(id, id, sid, index, title).status = 'stopped';
     }
     h.context.downloadQueue = [];
     h.context.resumeAllTasks();
-    assert.deepEqual(h.started, ['a1']);
-    assert.deepEqual(Array.from(h.context.downloadQueue, task => task.id), ['b1', 'a2', 'b2', 'a3']);
+    assert.deepEqual(h.started, ['s1e9']);
+    assert.deepEqual(Array.from(h.context.downloadQueue, task => task.id), ['s2e2-other', 's2e2', 's2e10', 's10e1']);
 });
 
-test('batch retry keeps an existing other-series task first and restores the same-series episode order', async () => {
-    const h = fixture(); h.add('b1', 'b1', 'B', 1); h.add('a3', 'a3', 'A', 3);
-    const a1 = h.add('a1', 'a1', 'A', 1), a2 = h.add('a2', 'a2', 'A', 2);
+test('batch retry inserts earlier episodes before pending episodes and later seasons', async () => {
+    const h = fixture(); h.add('b1', 'b1', 'B', 1, '示例剧第二季'); h.add('a3', 'a3', 'A', 3, '示例剧第一季');
+    const a1 = h.add('a1', 'a1', 'A', 1, '示例剧第一季'), a2 = h.add('a2', 'a2', 'A', 2, '示例剧第一季');
     a1.status = a2.status = 'failed';
     h.context.downloadQueue = h.context.downloadQueue.filter(task => task.status === 'pending');
     assert.equal((await h.handlers['retry-tasks'](null, ['a2', 'a1'])).success, true);
-    assert.deepEqual(h.started, ['b1']);
-    assert.deepEqual(Array.from(h.context.downloadQueue, task => task.id), ['a1', 'a2', 'a3']);
+    assert.deepEqual(h.started, ['a1']);
+    assert.deepEqual(Array.from(h.context.downloadQueue, task => task.id), ['a2', 'a3', 'b1']);
 });
 
-test('an automatic retry joins the earlier episode slot without moving another series', async () => {
-    const h = fixture(); h.add('a3', 'a3', 'A', 3); h.add('b1', 'b1', 'B', 1); h.add('a2', 'a2', 'A', 2);
-    const retry = h.add('a1', 'a1', 'A', 1); retry.status = 'failed'; retry.retryAt = 11000;
+test('an automatic retry rejoins the season and episode order once eligible', async () => {
+    const h = fixture(); h.add('a3', 'a3', 'A', 3, '示例剧第一季'); h.add('b1', 'b1', 'B', 1, '示例剧第二季');
+    h.add('a2', 'a2', 'A', 2, '示例剧第一季');
+    const retry = h.add('a1', 'a1', 'A', 1, '示例剧第一季'); retry.status = 'failed'; retry.retryAt = 11000;
     h.context.downloadQueue = h.context.downloadQueue.filter(task => task.status === 'pending');
     h.context.activeDownloads = 1;
     h.context.armSourceRetry(retry); await h.advance(1000);
     h.context.activeDownloads = 0; h.pump();
     assert.deepEqual(h.started, ['a1']);
-    assert.deepEqual(Array.from(h.context.downloadQueue, task => task.id), ['b1', 'a2', 'a3']);
+    assert.deepEqual(Array.from(h.context.downloadQueue, task => task.id), ['a2', 'a3', 'b1']);
 });
 
 test('episode ordering retains running-path and concurrent-download protection', () => {

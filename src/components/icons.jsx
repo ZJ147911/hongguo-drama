@@ -181,6 +181,14 @@ export const AlertCircle = (p) => (
   </svg>
 );
 
+export const Info = (p) => (
+  <svg {...baseProps(p.size, p.strokeWidth, p.className, p.style)}>
+    <circle cx="12" cy="12" r="10" />
+    <line x1="12" y1="8" x2="12.01" y2="8" />
+    <line x1="12" y1="12" x2="12" y2="16" />
+  </svg>
+);
+
 export const Search = (p) => (
   <svg {...baseProps(p.size, p.strokeWidth, p.className, p.style)}>
     <circle cx="11" cy="11" r="8" />

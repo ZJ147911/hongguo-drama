@@ -72,7 +72,7 @@ const { createAccountController } = require('./src/native/account-controller');
 const { episodeDisplayTitle } = require('./src/native/xifan');
 const store = require('./src/store');
 const watchHistory = require('./src/native/watch-history');
-const { normalizeDownloadNumbers } = require('./src/native/season-title.mjs');
+const { normalizeDownloadNumbers, seasonTitle } = require('./src/native/season-title.mjs');
 const { normalizeCoverUrl } = require('./src/native/cover-url');
 const { createAccountService, safeMessage: accountSafeMessage } = require('./src/native/account-session');
 const seriesSearch = require('./src/native/series-search');
@@ -599,22 +599,16 @@ function pumpQueue() {
   clearTimeout(downloadQueueTimer);
   downloadQueueTimer = null;
   if (quitCleanup) return;
-  downloadQueue = downloadQueue.filter(task => task.status === 'pending');
-  // Recovered/retried episodes reuse their series' queue slots without overtaking another series.
-  const episodeSlots = new Map();
-  downloadQueue.forEach((task, index) => {
-    const seriesId = String(task.hongguoInfo?.series_id ?? '');
-    const episode = Number(task.hongguoInfo?.vid_index);
-    if (!seriesId || !Number.isSafeInteger(episode) || episode < 1) return;
-    const slots = episodeSlots.get(seriesId) || [];
-    slots.push(index);
-    episodeSlots.set(seriesId, slots);
-  });
-  for (const slots of episodeSlots.values()) {
-    const episodes = slots.map(index => downloadQueue[index])
-      .sort((a, b) => Number(a.hongguoInfo.vid_index) - Number(b.hongguoInfo.vid_index));
-    slots.forEach((index, order) => { downloadQueue[index] = episodes[order]; });
-  }
+  downloadQueue = downloadQueue.filter(task => task.status === 'pending')
+    .map(task => {
+      const { series_title, vid_index } = task.hongguoInfo || {};
+      const { season } = seasonTitle(series_title);
+      const index = Number(vid_index);
+      const episode = Number.isSafeInteger(index) && index > 0 ? index : Infinity;
+      return { task, season, episode };
+    })
+    .sort((a, b) => a.season - b.season || a.episode - b.episode || 0)
+    .map(({ task }) => task);
   for (const task of downloadQueue) repairTaskDestination(task);
   const cooldown = hongguoDownloadReadyAt - Date.now();
   while (activeDownloads < MAX_CONCURRENT_DOWNLOADS) {

@@ -69,25 +69,13 @@
 }
 
 /* 并发运行状态条 */
-.dm-queue-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 12px;
-  padding: 9px 13px;
-  border-radius: var(--radius);
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
 .dm-queue-running {
   display: flex;
   align-items: center;
   gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .dm-queue-running b {
@@ -108,103 +96,7 @@
   50% { opacity: 0.35; transform: scale(0.82); }
 }
 
-.dm-queue-hint {
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-/* ===== 合并 ===== */
-.merge-inline {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.merge-select {
-  max-width: 220px;
-  cursor: pointer;
-}
-
-.merge-list {
-  max-height: 176px;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-card);
-  margin: 12px 0 16px;
-}
-
-.merge-card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-inline-start: 2px solid transparent;
-  color: var(--text-secondary);
-}
-
-.merge-card + .merge-card { border-top: 1px solid var(--border); }
-.merge-card :focus-visible { outline-offset: -2px; }
-
-.merge-card > svg {
-  flex-shrink: 0;
-  color: var(--text-tertiary);
-}
-
-.merge-running {
-  border-inline-start-color: var(--accent);
-  background: var(--bg-inset);
-}
-
-.merge-running > svg, .merge-stage { color: var(--accent-text); }
-.merge-completed > svg { color: var(--success); }
-.merge-failed > svg, .merge-failed .merge-sub { color: var(--danger); }
-.merge-stage { font-size: 12px; font-weight: 600; }
-
-.merge-body {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 3px 12px;
-  flex: 1;
-  min-width: 0;
-}
-
-.merge-title, .merge-sub { min-width: 0; overflow-wrap: anywhere; }
-
-.merge-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.merge-sub {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.merge-sub:empty { display: none; }
-
-.merge-actions {
-  display: flex;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.merge-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.merge-body > .dm-progress, .merge-body > .merge-note { flex-basis: 100%; margin-top: 0; }
-
-.merge-note, .dm-quality-notice {
+.dm-quality-notice {
   margin-top: 5px;
   color: var(--text-secondary);
   font-size: 12px;
@@ -325,6 +217,7 @@
 }
 
 .dm-episode-summary:hover { background: var(--bg-inset); }
+.dm-episode-summary.dm-project-no-check { padding-inline-start: 12px; }
 .dm-episode-summary[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .dm-episode-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dm-episode-title {
@@ -339,9 +232,27 @@
 }
 
 .dm-episode-count { flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
-.dm-merge-status { flex-shrink: 0; font-size: 11px; white-space: nowrap; }
+.dm-merge-status.status-tag {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  background: var(--bg-card);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dm-merge-status.status-completed { background: var(--success-fill); box-shadow: none; color: white; }
+.dm-merge-status.status-pending {
+  background: color-mix(in srgb, var(--warning) 25%, var(--bg-card));
+  box-shadow: inset 0 0 0 1px var(--warning);
+  color: color-mix(in srgb, var(--warning) 65%, var(--text-primary));
+}
+.dm-merge-status.status-failed { background: var(--danger-fill); box-shadow: none; color: white; }
 .dm-episode-summary svg { flex-shrink: 0; }
 .dm-project-detail {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -351,16 +262,45 @@
   border-radius: var(--radius);
 }
 .dm-project-detail-heading {
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
   min-height: 45px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--border);
 }
 .dm-project-detail-heading h3 { min-width: 0; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-.dm-project-detail-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px; }
+.dm-project-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.dm-merge-actions { display: flex; gap: 2px; }
+.dm-merge-actions .icon-btn:disabled { opacity: 0.4; cursor: default; }
+.dm-merge-info { anchor-name: --dm-merge-info; }
+.dm-merge-tooltip {
+  position: absolute;
+  position-anchor: --dm-merge-info;
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-inline;
+  margin-block-start: 6px;
+  width: max-content;
+  max-width: min(380px, 100%);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 16%);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.dm-merge-history { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; }
+.dm-merge-history summary { width: fit-content; cursor: pointer; }
+.dm-merge-history-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dm-merge-history-item > span { overflow-wrap: anywhere; }
+.dm-project-detail-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px; isolation: isolate; }
 .dm-project-placeholder { color: var(--text-secondary); font-size: 13px; }
 .dm-detail-section + .dm-detail-section { margin-top: 16px; }
 .dm-detail-section h4 { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
@@ -517,14 +457,6 @@
 .dm-stats { flex-wrap: wrap; gap: 5px; padding-top: 8px; justify-content: flex-end; }
 .stat { white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; background: transparent; }
 .dm-toolbar { align-items: center; gap: 8px; padding-bottom: 20px; margin-bottom: 0; border-bottom: 1px solid var(--border); }
-.dm-more-actions { position: relative; }
-.dm-more-actions summary { display: flex; align-items: center; min-height: 35px; padding: 8px 11px; border-radius: 7px; font-size: 12px; cursor: pointer; color: var(--text-secondary); list-style: none; }
-.dm-more-actions summary::-webkit-details-marker { display: none; }
-.dm-more-actions summary::after { content: ''; width: 5px; height: 5px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(45deg); margin-left: 9px; margin-top: -3px; }
-.dm-more-actions summary:hover, .dm-more-actions[open] summary { background: var(--bg-inset); }
-.dm-more-menu { position: absolute; top: calc(100% + 6px); left: 0; width: 230px; background: var(--bg-card); padding: 6px; border-radius: 10px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 2px; z-index: 20; }
-.dm-more-menu .btn { justify-content: flex-start; border: 0; }
-.dm-more-menu .btn:disabled { display: flex; }
 .dm-task-cover { width: 40px; height: 54px; border-radius: 6px; }
 .dm-task-title { font-size: 13px; }
 .dm-task-actions { gap: 3px; }
@@ -549,12 +481,11 @@
 .dm-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .dm-project-sort { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; white-space: nowrap; }
 .dm-container .dm-project-sort-select { width: auto; min-height: 30px; padding: 4px 8px; font-size: 12px; }
-.dm-merge-hint { margin: 0; }
 
 .dm-series-filter { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
 .dm-series-filter label { font-size: 13px; color: var(--text-muted, inherit); white-space: nowrap; }
 .dm-series-filter select { max-width: min(640px, 100%); }
-.dm-container .merge-select, .dm-container .dm-series-select {
+.dm-container .dm-series-select {
   height: auto;
   min-height: 35px;
   padding: 5px 12px;
