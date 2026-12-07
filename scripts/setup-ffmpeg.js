@@ -1,10 +1,10 @@
 /**
- * setup-ffmpeg.js —— 打包前置：下载并放置内置 ffmpeg
+ * setup-ffmpeg.js —— 为 Windows 本地开发准备 FFmpeg 和 FFprobe
  *
  * 为什么需要：
  *   一键合并功能依赖 ffmpeg，但它体积较大（约 167MB），不纳入版本管理。
  *   clone 仓库后执行一次本脚本，即可把 ffmpeg.exe / ffprobe.exe 放到
- *   build/ffmpeg/，之后 `npm run build` 会通过 extraResources 打进安装包。
+ *   build/ffmpeg/。正式发行的媒体组件由 GitHub Actions 构建。
  *
  * 若下载失败，也可以自行从 https://www.gyan.dev/ffmpeg/builds/ 下载
  * essentials 版，把 bin 目录里的 ffmpeg.exe 与 ffprobe.exe 复制到
@@ -97,22 +97,24 @@ function download(url, dest, redirects = 0) {
   fs.mkdirSync(DEST, { recursive: true });
   fs.mkdirSync(path.dirname(ZIP), { recursive: true });
 
-  console.log('正在下载 ffmpeg essentials（约 88MB）…');
-  await download(URL, ZIP);
-  const digest = sha256File(ZIP);
-  if (digest !== expectedSha256(URL)) {
-    fs.rmSync(ZIP, { force: true });
-    throw new Error('ffmpeg 压缩包 SHA-256 不匹配，已删除下载文件');
+  const expected = expectedSha256(URL);
+  if (!fs.existsSync(ZIP) || sha256File(ZIP) !== expected) {
+    console.log('正在下载 ffmpeg essentials（约 88MB）…');
+    await download(URL, ZIP);
+    if (sha256File(ZIP) !== expected) {
+      fs.rmSync(ZIP, { force: true });
+      throw new Error('ffmpeg 压缩包 SHA-256 不匹配，已删除下载文件');
+    }
   }
-  console.log('下载完成并校验通过：' + (fs.statSync(ZIP).size / 1048576).toFixed(1) + 'MB');
+  console.log('压缩包校验通过：' + (fs.statSync(ZIP).size / 1048576).toFixed(1) + 'MB');
 
   console.log('正在解压…');
+  if (fs.existsSync(TMP) && path.dirname(fs.realpathSync(TMP)) !== fs.realpathSync(path.dirname(TMP))) {
+    throw new Error('FFmpeg 临时目录不在项目构建目录内');
+  }
   fs.rmSync(TMP, { recursive: true, force: true });
-  // 用 PowerShell 解压（Windows 自带，无需额外依赖）
-  execFileSync('powershell', [
-    '-NoProfile', '-Command',
-    `Expand-Archive -LiteralPath '${ZIP}' -DestinationPath '${TMP}' -Force`,
-  ], { stdio: 'inherit' });
+  fs.mkdirSync(TMP);
+  execFileSync('tar.exe', ['-xf', ZIP, '-C', TMP], { stdio: 'inherit', windowsHide: true });
 
   const find = (dir, name) => {
     let out = null;

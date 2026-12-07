@@ -313,6 +313,8 @@ https://github.com/user-attachments/assets/b95f4f60-b57c-495f-a30e-62ac2b0bda11
 
 在 VS Code 打开项目根目录并运行 `npm ci` 后，按 **F5** 启动 **调试红果短剧**。VS Code 会自动连接 Electron 主进程和 React 渲染进程。该入口使用本机端口 `9229` 和 `9222`。
 
+如果 Windows 开发版提示缺少 FFmpeg，在项目根目录运行 `node scripts/setup-ffmpeg.js` 补齐 FFmpeg 和 FFprobe，然后重试下载。[Windows 开发版下载验证](docs/windows-dev-ffmpeg.md)
+
 ### macOS
 
 <details>
