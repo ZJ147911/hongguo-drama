@@ -146,8 +146,8 @@ module.exports = async function checkDownloads({ evaluate, result, dataFile, med
     .map(episode => ({ index: episode.vid_index, status: episode.status, fileUrl: episode.fileUrl }));
   receipt.sourceProviders = tasks.map(task => ({ index: task.hongguoInfo.vid_index,
     provider: task.sourceProvider || '', sdkFailure: task.sdkFailure || null }));
-  assert.equal(receipt.sourceProviders.every(item => ['openhongguo', 'sdk', 'official'].includes(item.provider)), true,
-    'Fresh Windows acceptance downloads must record openhongguo, sdk, or official as the actual provider: ' + JSON.stringify(receipt.sourceProviders));
+  assert.equal(receipt.sourceProviders.every(item => ['openhongguo', 'official', 'sdk'].includes(item.provider)), true,
+    'Fresh Windows acceptance downloads must record the actual openhongguo, V8/official or SDK provider: ' + JSON.stringify(receipt.sourceProviders));
   const files = [];
   for (const episode of episodes) {
     const task = tasks.find(task => task.hongguoInfo.vid === episode.vid);

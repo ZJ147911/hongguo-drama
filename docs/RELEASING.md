@@ -5,12 +5,19 @@
 - 每次发行页必须在附件列表前的醒目位置保留以下推荐；这是独立第三方项目，不计入本项目附件和平台验收：
   > **Android手机APK／Android TV版：** 请前往 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 下载。该项目独立维护；版本、兼容性与测试状态以该项目发布页为准，不计入本项目的四平台附件或验收。
 
-# 云端构建与 Draft 补传规则（2026-11-25）
+# 云端构建与无公证直传规则（2026-12-07起，替代 2026-11-25 规则）
 
-- 当前网络不稳定。除 macOS 必须本地执行 Developer ID 签名、公证和装订外，Windows、Linux 及其他可云端构建附件一律由 GitHub Actions 云端虚拟机构建和验收，并由 Actions 直接上传到同一 Draft Release；不得下载到本机后再次上传。
-- 云端上传工作流必须核对精确冻结源码 SHA、平台 SHA256、Draft 状态和最终附件集合；失败时保留 Draft、修复并重跑。
-- macOS 完成本机构建、签名、公证、装订后，及时上传最终 DMG、更新 ZIP 和 `latest-mac.yml`，可以早于 Windows/Linux 完成。
-- Draft 允许陆续补传；只有四平台附件、必要源码、更新清单和总 SHA256 全部齐备、远端摘要与匿名入口核对通过后，才能一次公开并更新 Latest。禁止先公开部分平台。
+- 本项目以后不再执行 Apple Developer ID 签名、公证与装订；**四平台（macOS arm64、macOS x64、Windows x64、Linux x64 AppImage）全部由 GitHub Actions 云端虚拟机构建**（`macos.yml`、`windows.yml`、`linux.yml`），并由 `upload-cloud-assets.yml` 直接从 Actions 校验并上传到同一 Draft Release，不得经本机下载再中转。
+- 云端上传工作流必须核对精确冻结源码 SHA、各平台 SHA256、Draft 状态并生成精确源码归档与总 `SHA256SUMS.txt`；失败时保留 Draft、修复并重跑。
+- 发行页与 README 必须如实标注 macOS（未签名／未公证，附 `xattr -cr /Applications/红果短剧.app` 指引）与 Windows（未签名 EXE）状态；只有四平台附件、必要源码、更新清单和总 SHA256 全部齐备并核对通过后，才能一次公开并更新 Latest。禁止先公开部分平台。
+
+# 8.8 最新正式发行
+
+8.8 已于 2026-12-07 正式公开并设 Latest，内部 `8.8.0`、桌面构建 `8.8.1`，运行代码冻结 `7b0008868fb32d4f83dc0863638b56382d3e4cfa`。新增 macOS 未签名应用内自替换更新机制（绕开 `Squirrel.Mac` 强制签名校验，完成 SHA512/Bundle ID/版本/架构核验与原子替换回滚，装上 v8.8 后后续升级可直接应用内一键替换重启）。四平台全部由 GitHub Actions 云端构建（macOS `#47812503430`、Windows `#47812508446`、Linux `#47812514028`）并由 `#47813512203` 直传。详见[8.8记录](release-8.8.md)。
+
+# 8.7 最新正式发行
+
+8.7 已于 2026-12-07 正式公开并设 Latest，内部 `8.7.0`、桌面构建 `8.7.1`，运行代码冻结 `92ae25018c8afcab86e4628038e8ce9459bc2597`。新增「剧评与收藏」栏目「查找上一季」选项（#228），修复 Windows 下载验收脚本默认 `openhongguo` 取源断言。四平台全部由 GitHub Actions 云端构建（macOS `#47803261438`、Windows `#47806757575`、Linux `#47803277459`）并由 `#47807641059` 直传，18 份附件远端核对通过。详见[8.7记录](release-8.7.md)。
 
 # 8.5 最新正式发行
 
