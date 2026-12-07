@@ -159,6 +159,64 @@ test('search details preserve real metadata, fold long intros, and ignore stale 
   assert.ok(detail.find(node => node.type === 'p' && node.children.includes('当前来源暂无剧情简介')));
 });
 
+test('search batch download queues unlocked episodes and keeps only failed titles selected for retry', async () => {
+  const results = [
+    { series_id: '12345678', series_title: '回家第一季', content_type: 'drama' },
+    { series_id: '12345679', series_title: '回家第二季', content_type: 'drama' },
+    { series_id: '12345680', series_title: '其他短剧' },
+  ];
+  const resolved = [], submitted = [];
+  let secondAvailable = false;
+  const page = mount('SearchPanel.jsx', {}, {
+    searchSeries: async () => ({ success: true, results }),
+    searchResolve: async (id, options) => {
+      resolved.push([id, options.contentType]);
+      return { success: true, data: {
+        series_id: id,
+        series_title: results.find(item => item.series_id === id).series_title,
+        episodes: [{ vid: id + '1', locked: false }, { vid: id + '2', locked: true }],
+      } };
+    },
+    hongguoDownloadBatch: async request => {
+      submitted.push([request.seriesId, Array.from(request.episodes, episode => episode.vid)]);
+      if (request.seriesId === '12345679' && !secondAvailable) return { success: false, error: '提交失败示例' };
+      return { success: true, count: 1 };
+    },
+  });
+  const button = label => page.find(node => node.type === 'button' && node.children.some(child =>
+    child === label || child?.type === 'span' && child.children.includes(label)));
+  const checkbox = title => page.find(node => node.props.type === 'checkbox' && node.props['aria-label'].includes(title));
+  const query = page.find(node => node.props['aria-label'] === '搜索短剧名称');
+  query.props.onChange({ target: { value: '回家' } });
+  page.render();
+  await page.find(node => node.type === 'button' && node.props.className === 'btn btn-primary').props.onClick();
+  page.render();
+
+  checkbox('其他短剧').props.onChange({ target: { checked: true } });
+  page.render();
+  assert.equal(checkbox('其他短剧').props.checked, true);
+  button('取消全选').props.onClick();
+  page.render();
+  button('全选同剧各季').props.onClick();
+  page.render();
+  assert.equal(checkbox('其他短剧').props.checked, false);
+
+  await button('下载已选短剧').props.onClick();
+  page.render();
+  assert.deepEqual(resolved, [['12345678', 'drama'], ['12345679', 'drama']]);
+  assert.deepEqual(submitted, [['12345678', ['123456781']], ['12345679', ['123456791']]]);
+  assert.ok(page.find(node => node.children.includes('提交失败示例')));
+  assert.equal(checkbox('回家第一季').props.checked, false);
+  assert.equal(checkbox('回家第二季').props.checked, true);
+
+  secondAvailable = true;
+  await button('下载已选短剧').props.onClick();
+  page.render();
+  assert.equal(submitted.length, 3);
+  assert.deepEqual(submitted.at(-1), ['12345679', ['123456791']]);
+  assert.equal(button('下载已选短剧').props.disabled, true);
+});
+
 test('leaving the resolve page clears a pending resolve so the button re-enables', async () => {
   const pending = [];
   let resolveCalls = 0;

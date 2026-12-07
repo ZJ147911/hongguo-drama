@@ -19,13 +19,75 @@ function nextSeasonQueries(base, season) {
   return [`${base}第${chinese}季`, `${base}第${season}季`];
 }
 
-// One primary search plus at most two supplements; never recursively expand upstream results.
-async function searchSeries(keyword, search, knownSeries = [], { afterSeason = 1, deadline = 0 } = {}) {
+async function completeSearchSeasons(keyword, primary, search, deadline) {
+  const base = normalizeTitle(keyword);
+  const seasons = new Set();
+  const collectSeasons = items => {
+    for (const item of items) {
+      const parsed = seasonTitle(item.series_title);
+      if (!parsed.invalid && parsed.season <= 99 && normalizeTitle(parsed.base) === base) seasons.add(parsed.season);
+    }
+  };
+  const results = [...(primary.results || [])];
+  collectSeasons(results);
+  if (![...seasons].some(season => season > 1)) return null;
+
+  const errors = [];
+  const remaining = () => !deadline || Date.now() < deadline;
+  let lastPage = primary, emptyPages = 0;
+  // Retain the main search cursor. Targeted season lookups do not have the same cursor.
+  while (lastPage.hasMore && lastPage.page < 7 && emptyPages < 2 && remaining()) {
+    try {
+      const next = await search(keyword, {
+        page: lastPage.page + 1, channel: primary.channel, cursor: lastPage.cursor, fuzzy: false, deadline,
+      });
+      if (!next?.success || next.page !== lastPage.page + 1) throw new Error(next?.error || '加载更多失败');
+      const items = next.results || [];
+      const previousCount = seasons.size;
+      collectSeasons(items);
+      emptyPages = seasons.size === previousCount ? emptyPages + 1 : 0;
+      results.push(...items);
+      lastPage = next;
+    } catch (error) {
+      errors.push(error.message);
+      break;
+    }
+  }
+  const missing = [];
+  const latestSeason = Math.max(...seasons);
+  for (let season = 2; season < latestSeason && missing.length < 4; season++) {
+    if (!seasons.has(season)) missing.push(season);
+  }
+  if (remaining()) await Promise.all(missing.map(async season => {
+    try {
+      const [query] = nextSeasonQueries(keyword, season);
+      const response = await search(query, { fuzzy: false, deadline });
+      if (!response?.success) throw new Error(response?.error || '来源未返回结果');
+      for (const item of response.results || []) {
+        const parsed = seasonTitle(item.series_title);
+        if (parsed.explicit && parsed.season === season && normalizeTitle(parsed.base) === base) results.push(item);
+      }
+    } catch (error) { errors.push(error.message); }
+  }));
+  if (!remaining() && (lastPage.hasMore || missing.length)) errors.push('搜索时间预算已用完');
+  const warnings = [primary.error, errors.length ? `补充搜索未完成：${[...new Set(errors)].join('；')}` : ''].filter(Boolean);
+  return { ...primary, results: rankedUnique(results, keyword), page: lastPage.page, cursor: lastPage.cursor,
+    hasMore: lastPage.hasMore, nextPage: lastPage.nextPage,
+    meta: { ...primary.meta, page: lastPage.page, hasMore: lastPage.hasMore, cursor: lastPage.cursor },
+    ...(warnings.length ? { partial: true, error: warnings.join('；') } : {}) };
+}
+
+// History and ordinary searches retain the small targeted lookup for the next season.
+async function searchSeries(keyword, search, knownSeries = [], { afterSeason = 1, deadline = 0, includeSeasons = false } = {}) {
   const kw = String(keyword || '').trim();
   if (!kw || kw.length > 200) return { success: false, results: [], error: '请输入 1 至 200 字的搜索词' };
   const primary = await search(kw, { fuzzy: true, deadline });
   if (!primary?.success) return primary || { success: false, results: [], error: '搜索暂不可用' };
   const results = [...(primary.results || [])], parsed = seasonTitle(kw);
+  if (includeSeasons && !parsed.explicit && !parsed.invalid) {
+    const seasons = await completeSearchSeasons(kw, primary, search, deadline);
+    if (seasons) return seasons;
+  }
   let queries = [];
   if (parsed.base && !parsed.invalid && parsed.season <= 99) {
     if (parsed.explicit) {

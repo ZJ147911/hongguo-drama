@@ -1929,7 +1929,9 @@ async function searchAtSourcePage(keyword, options = {}) {
 ipcMain.handle('search-series', async (event, keyword, options = {}) => {
   try {
     const deadline = Date.now() + 20000;
-    return await seriesSearch.searchSeries(keyword, (kw, call) => searchAtSource(kw, { ...options, deadline, ...(call || {}) }), [], { deadline });
+    return await seriesSearch.searchSeries(keyword, (kw, call) => searchAtSource(kw, { ...options, deadline, ...(call || {}) }), [], {
+      deadline, includeSeasons: options?.source === 'hongguo' && options.includeSeasons === true,
+    });
   } catch (error) {
     console.error('[Search] 失败:', error.message);
     return { success: false, error: error.message };

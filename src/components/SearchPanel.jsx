@@ -1,7 +1,7 @@
 import { t, useLanguage } from '../i18n';
 import React, { useState, useRef, useEffect } from 'react';
 import './HongguoDownload.css';
-import { Search, Film, RefreshCw, ExternalLink } from './icons';
+import { Search, Film, RefreshCw, ExternalLink, Download } from './icons';
 import { isSubmitKey } from './episodeRange';
 import { readSearchHistory, saveSearchTerm, removeSearchTerm, clearSearchHistory, rememberCatalogTitles, getSearchSuggestions } from '../searchHistory';
 
@@ -10,6 +10,7 @@ import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { rankSearchResults } from './searchRanking.mjs';
 
 const SEARCH_SAFETY_TIMEOUT_MS = 25000;
+const resultKey = item => `${item.source}:${item.series_id}`;
 
 /**
  * SearchPanel —— 按所选来源搜索短剧
@@ -21,7 +22,8 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   const { sources: mediaSources, revision: sourceRevision, loading: sourcesLoading, error: sourcesError } = useMediaSources();
   const requestVersion = useRef(0);
   const pendingSearch = useRef(null);
-  useEffect(() => () => { requestVersion.current++; cancelMore(); }, []);
+  const batchRequest = useRef(null);
+  useEffect(() => () => { requestVersion.current++; cancelMore(); batchRequest.current = null; }, []);
   const [keyword, setKeyword] = useState('');
   const [history, setHistory] = useState(readSearchHistory);
   const [historyError, setHistoryError] = useState('');
@@ -51,6 +53,14 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   const [moreError, setMoreError] = useState('');
   const moreRequest = useRef(null);
   const [pickingId, setPickingId] = useState('');
+  const [selection, setSelection] = useState(() => new Set());
+  const [batchProgress, setBatchProgress] = useState(null);
+  const [batchResult, setBatchResult] = useState(null);
+  const canBatchDownload = window.electronAPI.platform !== 'android' && typeof window.electronAPI.hongguoDownloadBatch === 'function';
+  const resetSelection = () => {
+    setSelection(new Set());
+    setBatchResult(null);
+  };
   const cancelMore = () => {
     clearTimeout(moreRequest.current?.timer);
     moreRequest.current = null;
@@ -69,6 +79,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   useEffect(() => {
     requestVersion.current++; pendingSearch.current = null;
     setLoading(false); setPickingId(''); setResults(null); setError(''); setSearchWarning(''); setPageTitle(''); setMore({}); setMoreError(''); setMoreLoading(false); cancelMore();
+    resetSelection();
     if (source !== 'all' && !mediaSources.some(item => item.id === source)) setSource('all');
   }, [sourceRevision, mediaSources]);
 
@@ -80,6 +91,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     setLoading(false);
     setPickingId('');
     setResults(null);
+    resetSelection();
     setError('');
     setSearchWarning('');
     setPageTitle('');
@@ -93,6 +105,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     setLoading(false);
     setPickingId('');
     setResults(null);
+    resetSelection();
     setError('');
     setSearchWarning('');
     setMore({}); setMoreError(''); setMoreLoading(false); cancelMore();
@@ -118,7 +131,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   };
 
   const doSearch = async () => {
-    if (sourcesLoading) return;
+    if (sourcesLoading || batchRequest.current) return;
     const kw = keyword.trim();
     if (!kw) {
       setError('请输入剧名关键词');
@@ -133,6 +146,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     setError('');
     setSearchWarning('');
     setResults(null);
+    resetSelection();
     setPageTitle('');
     setMore({}); setMoreError(''); setMoreLoading(false); cancelMore();
     setSearchedKeyword(kw);
@@ -198,7 +212,9 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     }, SEARCH_SAFETY_TIMEOUT_MS);
     try {
       // 每个来源完成就记下来；总超时到达时仍能展示已完成来源的结果。
-      const responses = await Promise.allSettled(sources.map((searchSource, index) => window.electronAPI.searchSeries(kw, { source: searchSource })
+      const responses = await Promise.allSettled(sources.map((searchSource, index) => window.electronAPI.searchSeries(kw, {
+        source: searchSource, ...(searchSource === 'hongguo' && canBatchDownload ? { includeSeasons: true } : {}),
+      })
         .then(res => {
           if (!res?.success) throw new Error(res?.error || '搜索失败，请重试');
           const entry = { status: 'fulfilled', value: res };
@@ -229,6 +245,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
 
   // 选中某部剧 -> 拉取完整分集 -> 交给下载页
   const pick = async (item, viewDetails = false) => {
+    if (batchRequest.current) return;
     const request = ++requestVersion.current;
     pendingSearch.current = null;
     setLoading(false);
@@ -286,8 +303,8 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
       }
       if (additions.length) {
         setResults(prev => {
-          const map = new Map((prev || []).map(item => [`${item.source}:${item.series_id}`, item]));
-          for (const item of additions) map.set(`${item.source}:${item.series_id}`, item);
+          const map = new Map((prev || []).map(item => [resultKey(item), item]));
+          for (const item of additions) map.set(resultKey(item), item);
           return rankSearchResults([...map.values()], kw);
         });
       }
@@ -307,7 +324,66 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     finish();
   };
 
-  const matchedCount = results ? results.filter(item => item.relevance < 2).length : 0;
+  const matches = (results || []).filter(item => item.relevance < 2);
+  const matchedCount = matches.length;
+  // Choose one result per season in display order when the exact family is recognizable.
+  const family = new Map();
+  for (const item of matches) if (item.season && !family.has(item.season)) family.set(item.season, item);
+  const hasSeasons = [...family.keys()].some(season => season > 1);
+  const selectableResults = hasSeasons ? [...family.values()] : matches.length ? matches : results || [];
+  const selectedResults = (results || []).filter(item => selection.has(resultKey(item)));
+  const batchBusy = batchProgress !== null;
+
+  const toggleResult = (key, checked) => {
+    setSelection(previous => {
+      const next = new Set(previous);
+      if (checked) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const downloadSelectedResults = async () => {
+    if (!active || loading || !canBatchDownload || batchRequest.current || pickingId || !selectedResults.length) return;
+    const request = {};
+    batchRequest.current = request;
+    setBatchResult(null);
+    const completed = new Set(), failures = [];
+    let queued = 0;
+    try {
+      for (const [index, item] of selectedResults.entries()) {
+        if (batchRequest.current !== request) return;
+        setBatchProgress({ current: index + 1, total: selectedResults.length, title: item.series_title });
+        const key = resultKey(item);
+        try {
+          const resolved = await window.electronAPI.searchResolve(item.series_id, { contentType: item.content_type });
+          if (batchRequest.current !== request) return;
+          const series = resolved?.data;
+          if (!resolved?.success || !Array.isArray(series?.episodes)) throw new Error(resolved?.error || '拉取分集失败');
+          const episodes = series.episodes.filter(episode => !episode.locked);
+          if (!episodes.length) throw new Error('来源尚未开放可播放集数');
+          const response = await window.electronAPI.hongguoDownloadBatch({
+            seriesId: series.series_id,
+            seriesTitle: series.series_title,
+            episodes,
+          });
+          if (!response?.success) throw new Error(response?.error || '提交下载失败');
+          queued += Number(response.count) || 0;
+          completed.add(key);
+        } catch (error) {
+          failures.push({ key, title: item.series_title, error: error?.message || '提交下载失败' });
+        }
+      }
+      if (batchRequest.current !== request) return;
+      setSelection(previous => new Set([...previous].filter(key => !completed.has(key))));
+      setBatchResult({ queued, completed: completed.size, failures });
+    } finally {
+      if (batchRequest.current === request) {
+        batchRequest.current = null;
+        setBatchProgress(null);
+      }
+    }
+  };
   const contentCount = results ? results.filter(item => item.relevance === 2 && !item.fuzzy).length : 0;
   const fuzzyCount = results ? results.filter(item => item.fuzzy).length : 0;
   const otherCount = results ? results.filter(item => item.relevance > 2 && !item.fuzzy).length : 0;
@@ -317,7 +393,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
       <div className="card-header-title">
         <Search size={18} />
         <span>{t("搜索短剧")}</span>
-        <label className="source-control">{t("来源")}<select className="input-field" aria-label={t("短剧来源")} value={source} onChange={(e) => switchSource(e.target.value)}><option value="all">{t("全部来源")}</option>{mediaSources.map(({ id, label }) => <option key={id} value={id}>{id.startsWith('custom:') ? label : t(label)}</option>)}</select></label>
+        <label className="source-control">{t("来源")}<select className="input-field" aria-label={t("短剧来源")} value={source} disabled={batchBusy} onChange={(e) => switchSource(e.target.value)}><option value="all">{t("全部来源")}</option>{mediaSources.map(({ id, label }) => <option key={id} value={id}>{id.startsWith('custom:') ? label : t(label)}</option>)}</select></label>
       </div>
 
       {sourcesError && <p className="settings-hint" role="status">{t("来源列表更新失败，暂用上次列表；可在设置重新保存来源后重试。")}</p>}
@@ -332,10 +408,11 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
           autoComplete="off"
           placeholder={t("输入剧名，例如：一村人养一个神")}
           value={keyword}
+          disabled={batchBusy}
           onChange={(e) => changeKeyword(e.target.value)}
           onKeyDown={(e) => isSubmitKey(e) && doSearch()}
         />
-        <button className="btn btn-primary" onClick={doSearch} disabled={loading || sourcesLoading}>
+        <button className="btn btn-primary" onClick={doSearch} disabled={loading || sourcesLoading || batchBusy}>
           {loading ? (
             <>
               <RefreshCw size={16} className="spin" />
@@ -355,7 +432,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
       <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">{t("本机联想：匹配搜索历史和本次浏览过的真实剧名。")}</p>
       {history.length > 0 && <div className="search-history">
         <div className="search-history-heading"><span>{t("本机搜索历史")}</span><button type="button" className="btn-chip" onClick={clearHistory}>{t("清除历史")}</button></div>
-        <div className="search-history-terms">{history.map((term) => <span className="search-history-term" key={term}><button type="button" className="btn-chip" title={term} onClick={() => { changeKeyword(term); inputRef.current?.focus(); }}>{term}</button><button type="button" className="search-history-remove" aria-label={t(`删除搜索历史：${term}`)} title={t("删除这条搜索历史")} onClick={() => removeHistory(term)}>×</button></span>)}</div>
+        <div className="search-history-terms">{history.map((term) => <span className="search-history-term" key={term}><button type="button" className="btn-chip" title={term} disabled={batchBusy} onClick={() => { changeKeyword(term); inputRef.current?.focus(); }}>{term}</button><button type="button" className="search-history-remove" aria-label={t(`删除搜索历史：${term}`)} title={t("删除这条搜索历史")} onClick={() => removeHistory(term)}>×</button></span>)}</div>
       </div>}
       {historyError && <p className="search-history-error" role="alert">{t(historyError)}</p>}
       <p className="settings-hint" style={{ marginTop: 8 }}>
@@ -390,41 +467,80 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
 
       {results && results.length > 0 && (
         <>
-          <div className="search-count">{t("找到 ")}{t(matchedCount)}{t(" 部标题匹配短剧")}{t(contentCount ? `，另有 ${contentCount} 部剧情提到该词（排在后面）` : '')}{t(fuzzyCount ? `，另有 ${fuzzyCount} 部补搜结果` : '')}{t(otherCount ? `，另有 ${otherCount} 部来源返回的其他结果（排在后面）` : '')}</div>
-          <div className="search-grid">
-            {results.map((item) => (
-              <div className="search-card-item" key={`${item.source}:${item.series_id}`}>
-              <button
-                type="button"
-                disabled={pickingId !== ''}
-                className={`search-card ${pickingId === item.series_id ? 'picking' : ''}`}
-                onClick={() => pickingId === '' && pick(item)}
-                title={`${t(onViewSeries ? '点击播放' : '点击查看并下载')}: ${item.series_title}`}
-              >
-                <div className="search-cover">
-                  {item.cover ? (
-                    <img src={item.cover} alt={item.series_title} loading="lazy" />
-                  ) : (
-                    <div className="cover-placeholder">
-                      <Film size={22} />
-                    </div>
-                  )}
-                </div>
-                <div className="search-card-body">
-                  <div className="search-card-title">{item.series_title}</div>
-                  <div className="search-card-sub">
-                    {pickingId === item.series_id ? (
-                      <>
-                        <RefreshCw size={13} className="spin" />{t(" 正在拉取分集…")}</>
-                    ) : (
-                      <><span className="badge">{mediaSourceLabel(item.source, mediaSources)}</span>{item.new_release && <span className="badge-new">{t(item.released_today ? '今日上新' : 'App 新剧')}</span>}{t(item.fuzzy ? '补搜结果 · 查看剧集' : item.relevance === 2 ? '剧情相关 · 查看剧集' : item.relevance > 2 ? '其他结果 · 查看剧集' : '查看剧集')}</>
-                    )}
-                  </div>
-                </div>
+          <div className="search-count">
+            {t("已加载 {0} 部标题匹配短剧", [matchedCount])}
+            {hasSeasons && <> · {t("同剧 {0} 季", [family.size])}</>}
+            {t(contentCount ? `，另有 ${contentCount} 部剧情提到该词（排在后面）` : '')}
+            {t(fuzzyCount ? `，另有 ${fuzzyCount} 部补搜结果` : '')}
+            {t(otherCount ? `，另有 ${otherCount} 部来源返回的其他结果（排在后面）` : '')}
+          </div>
+          {canBatchDownload && (
+            <div className="search-batch-actions">
+              <button type="button" className="btn btn-outline btn-sm"
+                disabled={loading || batchBusy || selectableResults.every(item => selection.has(resultKey(item)))}
+                onClick={() => setSelection(previous => new Set([...previous, ...selectableResults.map(resultKey)]))}>
+                {t(hasSeasons ? "全选同剧各季" : matchedCount ? "全选标题匹配" : "全选已加载结果")}
               </button>
-              {onViewSeries && <button className="mobile-drama-details" disabled={pickingId !== ''} aria-label={t(`详情与下载：${item.series_title}`)} onClick={() => pick(item, true)}>{t("详情与下载")}</button>}
-              </div>
-            ))}
+              <button type="button" className="btn btn-outline btn-sm" disabled={batchBusy || !selectedResults.length}
+                onClick={() => setSelection(new Set())}>{t("取消全选")}</button>
+              <span className="search-batch-count" role="status">{t("已选 {0} 部短剧", [selectedResults.length])}</span>
+              <button type="button" className="btn btn-primary btn-sm"
+                disabled={loading || batchBusy || !!pickingId || !selectedResults.length} onClick={downloadSelectedResults}>
+                <Download size={15} />{t("下载已选短剧")}
+              </button>
+              {selectedResults.length > 0 && !batchBusy && <p className="settings-hint">{t("按默认清晰度下载所选短剧的未锁定分集。")}</p>}
+            </div>
+          )}
+          {batchProgress && <p className="settings-hint search-batch-feedback" role="status">
+            {t("正在提交第 {0}/{1} 部：{2}", [batchProgress.current, batchProgress.total, batchProgress.title])}
+          </p>}
+          {batchResult && <div className="search-batch-feedback">
+            <p role="status">{t("已处理 {0} 部短剧，新增 {1} 集下载任务。", [batchResult.completed, batchResult.queued])}</p>
+            {batchResult.failures.length > 0 && <ul role="alert">
+              {batchResult.failures.map(failure => <li key={failure.key}>{failure.title} · {t(failure.error)}</li>)}
+            </ul>}
+          </div>}
+          <div className="search-grid">
+            {results.map((item) => {
+              const key = resultKey(item);
+              return (
+                <div className={`search-card-item${canBatchDownload ? ' is-selectable' : ''}${selection.has(key) ? ' is-selected' : ''}`} key={key}>
+                  <button
+                    type="button"
+                    disabled={pickingId !== '' || batchBusy}
+                    className={`search-card ${pickingId === item.series_id ? 'picking' : ''}`}
+                    onClick={() => pickingId === '' && pick(item)}
+                    title={`${t(onViewSeries ? '点击播放' : '点击查看并下载')}: ${item.series_title}`}
+                  >
+                    <div className="search-cover">
+                      {item.cover ? (
+                        <img src={item.cover} alt={item.series_title} loading="lazy" />
+                      ) : (
+                        <div className="cover-placeholder">
+                          <Film size={22} />
+                        </div>
+                      )}
+                    </div>
+                    <div className="search-card-body">
+                      <div className="search-card-title">{item.series_title}</div>
+                      <div className="search-card-sub">
+                        {pickingId === item.series_id ? (
+                          <>
+                            <RefreshCw size={13} className="spin" />{t(" 正在拉取分集…")}</>
+                        ) : (
+                          <><span className="badge">{mediaSourceLabel(item.source, mediaSources)}</span>{item.new_release && <span className="badge-new">{t(item.released_today ? '今日上新' : 'App 新剧')}</span>}{t(item.fuzzy ? '补搜结果 · 查看剧集' : item.relevance === 2 ? '剧情相关 · 查看剧集' : item.relevance > 2 ? '其他结果 · 查看剧集' : '查看剧集')}</>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                  {canBatchDownload && <label className="search-card-check">
+                    <input type="checkbox" aria-label={t("选择《{0}》（{1}）", [item.series_title, mediaSourceLabel(item.source, mediaSources)])}
+                      checked={selection.has(key)} disabled={batchBusy} onChange={event => toggleResult(key, event.target.checked)} />
+                  </label>}
+                  {onViewSeries && <button className="mobile-drama-details" disabled={pickingId !== ''} aria-label={t(`详情与下载：${item.series_title}`)} onClick={() => pick(item, true)}>{t("详情与下载")}</button>}
+                </div>
+              );
+            })}
           </div>
           {Object.values(more).some(state => state.hasMore) && (
             <div className="search-more">

@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { transformSync } = require('esbuild');
 const file = path.join(__dirname, '../src/native/series-search.js');
 const { findSequels } = require('../src/native/watch-history');
 const first = { series_id: '1000001', series_title: '双子房客' };
@@ -99,17 +98,31 @@ function searchModule() { assert.ok(fs.existsSync(file), 'bounded search module 
     assert.equal(calls, 0);
   });
   await check('merged UI results rank exact and contained titles, dedupe within source and retain other sources', () => {
-    const module = { exports: {} };
-    const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/searchRanking.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
-    vm.runInNewContext(source, { module, exports: module.exports, require: () => ({}) });
-    assert.equal(typeof module.exports.rankSearchResults, 'function');
-    const result = module.exports.rankSearchResults([
+    const { rankSearchResults } = require('../src/components/searchRanking.mjs');
+    const result = rankSearchResults([
       { series_id: 'unrelated', series_title: '无关剧名', source: 'hongguo' },
       { ...third, source: 'hongguo' }, { ...first, source: 'hongguo' }, { ...first, source: 'hongguo' },
       { ...first, source: 'hema' },
     ], ' 双子 房客 ');
     assert.equal(result.length, 4);
     assert.deepEqual(JSON.parse(JSON.stringify(result.map(item => [item.series_id, item.source, item.relevance]))), [[first.series_id, 'hongguo', 0], [first.series_id, 'hema', 0], [third.series_id, 'hongguo', 1], ['unrelated', 'hongguo', 3]]);
+  });
+  await check('desktop season search fills gaps without losing the main result cursor', async () => {
+    const spinOff = { series_id: '1999999', series_title: '双子房客番外' };
+    const calls = [];
+    const result = await searchModule().searchSeries('双子房客', async (keyword, options) => {
+      calls.push([keyword, options.page, options.cursor]);
+      if (keyword === '双子房客第二季') return ok([second, spinOff]);
+      if (options.page === 2) return { ...ok([third, first]), page: 2, hasMore: false, cursor: 'last' };
+      return { ...ok([first, fourth]), page: 1, hasMore: true, channel: 'web', cursor: 'first' };
+    }, [], { includeSeasons: true });
+    assert.deepEqual(calls, [['双子房客', undefined, undefined], ['双子房客', 2, 'first'], ['双子房客第二季', undefined, undefined]]);
+    assert.equal(result.page, 2);
+    assert.equal(result.cursor, 'last');
+    assert.equal(result.hasMore, false);
+    const { rankSearchResults } = require('../src/components/searchRanking.mjs');
+    assert.deepEqual(rankSearchResults(result.results, '双子房客').map(item => item.series_id),
+      [first, second, third, fourth].map(item => item.series_id));
   });
   await check('real IPC supplements the selected source and exposes local-first sequel candidates', async () => {
     const mainPath = path.join(__dirname, '../main.js'), req = require('node:module').createRequire(mainPath);

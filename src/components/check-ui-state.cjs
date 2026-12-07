@@ -1244,7 +1244,7 @@ async function mount(file, api, props = {}, storage = null) {
     ui.find(n => n.type === 'input').props.onChange({ target: { value: '双子房客' } }); ui.render(); ui.button('搜索').props.onClick(); await ui.flush();
     const cards = ui.nodes().filter(n => n.props.className?.startsWith('search-card '));
     assert.deepEqual(cards.map(card => card.props.title), ['点击查看并下载: 双子房客', '点击查看并下载: 双子房客第三季', '点击查看并下载: 其他短剧']);
-    assert.ok(ui.text().includes('找到 2 部标题匹配短剧')); assert.ok(ui.text().includes('其他结果（排在后面）'));
+    assert.ok(ui.text().includes('已加载 2 部标题匹配短剧')); assert.ok(ui.text().includes('其他结果（排在后面）'));
     assert.ok(ui.text().includes('补充搜索未完成：连接超时')); assert.ok(ui.find(n => n.props.role === 'status'));
     ui.find(n => n.type === 'input').props.onChange({ target: { value: '新的剧名' } }); ui.render();
     assert.ok(!ui.text().includes('补充搜索未完成')); ui.unmount();
