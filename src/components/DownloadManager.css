@@ -271,17 +271,52 @@
 .dm-list {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  height: 360px;
+  gap: 8px;
+  max-height: 360px;
   overflow-y: auto;
   scrollbar-gutter: stable;
   padding: 4px 5px 5px 4px;
 }
 
 .dm-list + .dm-task { margin-top: 16px; }
-.dm-episode-group { flex-shrink: 0; }
-.dm-episode-group h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.dm-episode-group {
+  flex-shrink: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+}
+
+.dm-episode-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.dm-episode-summary::-webkit-details-marker { display: none; }
+.dm-episode-summary:hover { background: var(--bg-inset); }
+.dm-episode-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dm-episode-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-episode-count { flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dm-episode-summary svg { flex-shrink: 0; }
+.dm-episode-group[open] > .dm-episode-summary svg { transform: rotate(180deg); }
 .dm-episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
+.dm-episode-group > .dm-episode-grid { padding: 4px 12px 12px; }
 .dm-episode-grid .dm-episode-wide { grid-column: span 3; min-width: 0; padding-inline: 12px; }
 .dm-episode-wide .ep-num { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-episode-grid .ep-chip:focus-visible { z-index: 1; }

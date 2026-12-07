@@ -2,7 +2,7 @@ import { t, useLanguage, getLanguage } from '../i18n';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import useDialogKeyboard from './useDialogKeyboard';
 import './DownloadManager.css';
-import { Download, Trash2, RefreshCw, X, Film, Square, Folder, Zap, Check, CheckSquare, Play, Pause, Layers } from './icons';
+import { Download, Trash2, RefreshCw, X, Film, Square, Folder, Zap, Check, CheckSquare, Play, Pause, Layers, ChevronDown } from './icons';
 
 const STATUS_TEXT = {
   pending: '等待中',
@@ -22,7 +22,10 @@ const STATUS_ORDER = {
 
 const isWaitingRetry = task => task.status === 'failed' && !!task.retryAt;
 const needsManualRetry = task => task.status === 'stopped' || task.status === 'failed' && !isWaitingRetry(task);
-const seriesKey = task => task.hongguoInfo?.series_id != null ? `series:${task.hongguoInfo.series_id}` : `task:${task.id}`;
+const seriesKey = task => {
+  const id = String(task.hongguoInfo?.series_id ?? '').trim();
+  return id ? `series:${id}` : `task:${task.id}`;
+};
 const seriesLabel = task => task.hongguoInfo?.series_title || task.title || task.filename || '';
 
 function sortTasks(list) {
@@ -505,11 +508,13 @@ function DownloadManager({ onNavigate, active = true }) {
   const taskGroups = useMemo(() => {
     const groups = new Map();
     for (const task of orderedTasks) {
-      const key = task.hongguoInfo?.series_id == null ? '' : seriesKey(task);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(task);
+      const key = seriesKey(task);
+      const group = groups.get(key) || { key, label: seriesLabel(task), tasks: [], completed: 0 };
+      group.tasks.push(task);
+      if (task.status === 'completed') group.completed++;
+      groups.set(key, group);
     }
-    return groups;
+    return [...groups.values()];
   }, [orderedTasks]);
   const task = orderedTasks.find(task => task.id === inspectedTaskId && selected.has(task.id))
     || orderedTasks.find(task => selected.has(task.id));
@@ -773,11 +778,15 @@ function DownloadManager({ onNavigate, active = true }) {
       ) : (
         <>
           <div key={activeFilter} className="dm-list" role="region" aria-label={t("下载任务")} tabIndex={0}>
-            {[...taskGroups].map(([key, group]) => (
-              <section key={key} className="dm-episode-group">
-                {key && <h3>{group[0].hongguoInfo.series_title || seriesLabel(group[0])}</h3>}
+            {taskGroups.map(group => (
+              <details key={group.key} className="dm-episode-group" open={Boolean(activeFilter)}>
+                <summary className="dm-episode-summary">
+                  <span className="dm-episode-title" title={group.label}>{group.label}</span>
+                  <span className="dm-episode-count">{t("已完成 {0}/{1} 项", [group.completed, group.tasks.length])}</span>
+                  <ChevronDown size={16} aria-hidden="true" />
+                </summary>
                 <div className="dm-episode-grid">
-                  {group.map(task => {
+                  {group.tasks.map(task => {
                     const isSelected = selected.has(task.id);
                     const status = isWaitingRetry(task) ? 'pending' : task.status;
                     const statusText = t(isWaitingRetry(task) ? '等待重试' : STATUS_TEXT[status] || status);
@@ -798,7 +807,7 @@ function DownloadManager({ onNavigate, active = true }) {
                     );
                   })}
                 </div>
-              </section>
+              </details>
             ))}
           </div>
           {task && (

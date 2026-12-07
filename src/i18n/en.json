@@ -1350,6 +1350,7 @@
   "匿名播放设备注册失败（TLS 证书或握手失败），请检查网络，10 秒后重试": "Anonymous playback device registration failed (TLS certificate verification or handshake failed). Check your network and retry in 10 seconds.",
   "本集取源失败：App：匿名播放设备注册失败（TLS 证书或握手失败），请检查网络，10 秒后重试。请重试或在官方 App 确认可播情况。": "Could not retrieve a source for this episode: App: Anonymous playback device registration failed (TLS certificate verification or handshake failed). Check your network and retry in 10 seconds. Retry, or confirm playback in the official app.",
   "按剧集查看": "View by series",
+  "已完成 {0}/{1} 项": "{0}/{1} completed",
   "选择一部剧后，列表、统计和批量重试只作用于该剧；不选则作用于全部": "Choose a series to limit the list, counts, and batch retry to that series; leave unselected to apply to all.",
   "取消当前剧的分页选择": "Clear page selections for this series",
   "选中当前剧 {0} 项，包含其他分页": "Select {0} items in this series across pages",
