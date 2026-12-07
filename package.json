@@ -13,6 +13,7 @@
     "build:zip": "npm run build:react && electron-builder --win --x64 --publish never --dir && node scripts/make-zip.js",
     "build:dir": "npm run build:react && electron-builder --win --x64 --publish never --dir",
     "build:portable": "npm run build:react && electron-builder --win portable --x64 --publish never",
+    "prebuild:installer": "node scripts/clean-build-output.cjs",
     "build:installer": "npm run build:react && node scripts/build-windows-installer.cjs",
     "pack": "electron-builder --dir",
     "zip": "node scripts/make-zip.js",
