@@ -185,9 +185,18 @@
   padding: 4px 5px 5px 4px;
 }
 
-.dm-download-section { display: grid; gap: 8px; }
 .dm-download-section + .dm-download-section { margin-top: 8px; }
-.dm-download-section-title { margin: 0; padding-inline: 2px; color: var(--text-secondary); font-size: 13px; }
+.dm-project-list { display: grid; gap: 8px; }
+.dm-section-toggle {
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dm-section-toggle:hover { background: var(--bg-inset); }
+details[open] > .dm-section-toggle { margin-bottom: 6px; }
 .dm-project { position: relative; flex-shrink: 0; }
 .dm-project-check {
   position: absolute;
@@ -303,7 +312,7 @@
 .dm-project-detail-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px; isolation: isolate; }
 .dm-project-placeholder { color: var(--text-secondary); font-size: 13px; }
 .dm-detail-section + .dm-detail-section { margin-top: 16px; }
-.dm-detail-section h4 { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
+[data-status="failed"] > .dm-section-toggle { color: var(--danger); }
 .dm-project-detail-content .dm-task { margin-top: 16px; }
 .dm-episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
 .dm-episode-grid .dm-episode-wide { grid-column: span 3; min-width: 0; padding-inline: 12px; }

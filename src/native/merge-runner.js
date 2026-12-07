@@ -45,7 +45,7 @@ async function cleanupMergeTemps(directories) {
   }
 }
 
-async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe, precheckedInfos, pickEncoder, compatible, update }) {
+async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe, precheckedInfos, pickEncoder, compatible, checkOutput, update }) {
   Object.defineProperty(task, 'children', { value: new Set(), configurable: true });
   let temporary, lastUpdate = 0, stageStarted = Date.now();
   task.phaseTimings = {};
@@ -112,6 +112,7 @@ async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe,
       if (free < required) throw new Error(`磁盘空间不足：需要约 ${(required / 1073741824).toFixed(1)} GB，可用 ${(free / 1073741824).toFixed(1)} GB`);
     } catch (error) { if (error.message.startsWith('磁盘空间不足')) throw error; }
     check();
+    checkOutput?.();
     temporary = await fs.promises.mkdtemp(path.join(outDir, '.merge-'));
     let files = ordered.map(e => e.path);
     if (normalize) {
@@ -187,7 +188,11 @@ async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe,
     check();
     stage('joining', '写入合并文件');
     const listPath = path.join(temporary, 'list.ffconcat'), tmpOutput = path.join(temporary, 'output.mp4');
-    fs.writeFileSync(listPath, files.map(file => `file '${file.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n');
+    const durations = infos.map(info => info.duration);
+    fs.writeFileSync(listPath, files.map((file, index) => {
+      const line = `file '${file.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`;
+      return index + 1 < files.length ? `${line}\nduration ${durations[index].toFixed(6)}` : line;
+    }).join('\n') + '\n');
     const joinedAt = Date.now();
     await run(['-f', 'concat', '-safe', '0', '-i', listPath, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
       ...(plan.videoTag ? ['-tag:v', plan.videoTag] : []), '-movflags', '+faststart', '-f', 'mp4', tmpOutput], seconds => {
@@ -198,12 +203,14 @@ async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe,
       emit();
     });
     check();
+    checkOutput?.();
     // Publish without replacing a file created while the merge was running.
     await publishMergedOutputAsync(tmpOutput, task.output);
     task.verified = '';
     task.outputBytes = (await fs.promises.stat(task.output)).size;
     recordStage();
     task.status = 'completed'; task.stage = 'completed'; task.stageText = '合并完成'; task.progress = 100; task.done = ordered.length; task.etaSeconds = 0;
+    return durations;
   } finally {
     recordStage();
     if (temporary) {
@@ -214,4 +221,4 @@ async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe,
     task.elapsedSeconds = (Date.now() - task.startTime) / 1000;
   }
 }
-module.exports = { runMerge, stopMergeChildren, publishMergedOutput, cleanupMergeTemps };
+module.exports = { runMerge, stopMergeChildren, publishMergedOutput, publishMergedOutputAsync, cleanupMergeTemps };

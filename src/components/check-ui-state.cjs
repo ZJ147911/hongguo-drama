@@ -1580,8 +1580,9 @@ async function mount(file, api, props = {}, storage = null) {
     });
     await ui.flush();
     const tile = title => ui.find(n => n.type === 'button' && n.props['aria-label']?.startsWith(title));
-    const grids = ui.nodes().filter(n => n.props.className === 'dm-episode-grid');
-    assert.deepEqual(grids.map(grid => grid.children.length), [606, 1], 'downloaded and outstanding episodes have separate grids');
+    const details = ui.nodes().filter(n => n.props.className === 'dm-detail-section');
+    assert.deepEqual(details.map(section => [section.props['aria-label'], section.children[1].children.length]),
+      [['已下载', 606], ['下载失败', 1]]);
     const detailActions = ui.find(n => n.props.className === 'dm-project-detail-actions');
     assert.ok(detailActions.children.some(node => node?.props?.className === 'dm-queue-running'), 'download queue stays in the detail header');
     assert.equal(ui.button('下一页'), undefined);

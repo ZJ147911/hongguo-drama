@@ -43,9 +43,9 @@ test('a finished Hongguo download leaves one second before replacement even if t
 test('resume dispatches the lowest seasons and episodes first, with ties in queue order', () => {
     const h = fixture();
     const episodes = [
-        ['s2e2', 'S2', 2, '示例剧第二季'],
-        ['s2e10', 'S2', 10, '示例剧第二季'],
-        ['s10e1', 'S10', 1, '示例剧第10季'],
+        ['s2e2', 'S2', 2, '示例剧第貳季'],
+        ['s2e10', 'S2', 10, '示例剧第貳季'],
+        ['s10e1', 'S10', 1, '示例剧第壹拾季'],
         ['s2e2-other', 'S2_OTHER', '002', '另一部剧第2季'],
         ['s1e9', 'S1', 9, '示例剧'],
     ];

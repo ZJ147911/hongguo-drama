@@ -62,21 +62,41 @@ const checks = [
     h.windows[0].emit('close', { preventDefault() { throw new Error('approved quit must close'); } });
     assert.equal(h.state.quits, 1, 'approved close must not request quit recursively');
   }],
-  ['repeat merge chooses a new filename and preserves existing collections', async () => {
+  ['merge saves video and sidecars in the series folder without overwriting existing files', async () => {
     const h = fixture('darwin', { mergeRunner: { runMerge: async ({ task }) => {
       fs.writeFileSync(task.output, 'merged fixture'); task.totalDuration = 20; task.hasAudio = false; task.status = 'completed';
+      return [8, 12];
     } } });
     h.context.probeVideoInfo = async () => ({ duration: 20, w: 1080, h: 1920, audio: false });
-    const input = path.join(h.root, 'ep.mp4'); fs.writeFileSync(input, 'original');
-    h.context.collectSeriesEpisodeFiles = () => ({ dir: h.root, ordered: [{ path: input, vid_index: 1 }] });
+    const inputs = ['ep1.mp4', 'ep3.mp4'].map(name => path.join(h.root, name));
+    for (const input of inputs) fs.writeFileSync(input, 'original');
+    h.context.collectSeriesEpisodeFiles = () => ({ dir: h.root, ordered: [{ path: inputs[0], vid_index: 1 }, { path: inputs[1], vid_index: 3 }] });
     h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
-    fs.writeFileSync(path.join(h.root, '未命名短剧_合集.mp4'), 'first');
-    fs.writeFileSync(path.join(h.root, '未命名短剧_合集 (2).mp4'), 'second');
+    const dir = h.context.seriesDownloadDir(h.root, '1', '未命名短剧');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '未命名短剧_合集.mp4'), 'first');
+    fs.writeFileSync(path.join(dir, '未命名短剧_合集 (2).comments.json'), 'second');
+    const writeText = (name, kind, index, items) => {
+      fs.writeFileSync(path.join(h.root, name), JSON.stringify({ kind, series_id: '1', episode_index: index, items }));
+    };
+    writeText('ep1.danmaku.json', 'danmaku', 1, [{ time: 0.25, text: 'first' }]);
+    writeText('ep3.danmaku.json', 'danmaku', 3, [{ time: 1.5, text: 'third' }]);
+    writeText('ep3.comments.json', 'comments', 3, [{ id: 'example', content: 'comment' }]);
+    writeText('未命名短剧.reviews.json', 'reviews', undefined, [{ content: 'review' }]);
     const result = await h.handlers['merge-series']({}, '1');
     assert.equal(result.success, true, result.error);
     assert.equal(result.outputName, '未命名短剧_合集 (3).mp4');
-    assert.equal(fs.readFileSync(path.join(h.root, '未命名短剧_合集.mp4'), 'utf8'), 'first');
-    await flush();
+    assert.equal(path.dirname(result.output), dir);
+    await h.run('[...mergeRuns.values()][0]');
+    assert.equal(fs.readFileSync(path.join(dir, '未命名短剧_合集.mp4'), 'utf8'), 'first');
+    assert.equal(fs.readFileSync(path.join(dir, '未命名短剧_合集 (2).comments.json'), 'utf8'), 'second');
+    const readText = kind => JSON.parse(fs.readFileSync(result.output.replace(/\.mp4$/, `.${kind}.json`), 'utf8'));
+    assert.deepEqual(readText('danmaku').items.map(item => [item.episode_index, item.episode_time, item.time]), [[1, 0.25, 0.25], [3, 1.5, 9.5]]);
+    const comments = readText('comments');
+    assert.equal(comments.partial, true);
+    assert.equal(comments.items[0].episode_index, 3);
+    assert.equal(readText('reviews').items[0].content, 'review');
+    assert.equal(h.run('mergeTasks[0].textFileCount'), 3);
   }],
   ['startup cleans abandoned merge work only in recorded output directories', async () => {
     const h = fixture(), dir = path.join(h.root, 'series'); fs.mkdirSync(dir);

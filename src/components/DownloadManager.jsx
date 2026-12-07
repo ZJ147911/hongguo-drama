@@ -31,6 +31,7 @@ const seriesLabel = task => task.hongguoInfo?.series_title || task.title || task
 
 function mergeStatus(task) {
   if (task?.status === 'running') {
+    if (task.stage === 'exporting') return { label: '整理附属文件', tone: 'pending' };
     const checking = task.stage === 'checking';
     const percent = checking ? (Number(task.checked) || 0) / (Number(task.total) || 1) * 100 : Number(task.progress) || 0;
     return {
@@ -113,11 +114,12 @@ function mergeDetails(task) {
     running && task.method && task.method !== task.stageText && t(task.method),
     task.status === 'completed' && t('已合并 {0} 集', [task.done || task.total || 0]),
     task.outputName,
+    task.textFileCount > 0 && t('已汇总 {0} 个附属文件', [task.textFileCount]),
     task.outputBytes > 0 && fmtBytes(task.outputBytes),
     Number.isFinite(elapsed) && t('用时 ') + t(fmtElapsed(elapsed)),
     running && task.speed > 0 && task.speed.toFixed(1) + t(' 倍速'),
     running && Number.isFinite(task.etaSeconds) && t('本阶段约剩 ') + t(fmtElapsed(task.etaSeconds)),
-    ...new Set([task.error, task.storageWarning, task.cleanupWarning, task.codecWarning].filter(Boolean).map(message => t(message))),
+    ...new Set([task.error, task.storageWarning, task.cleanupWarning, task.codecWarning, task.textWarning].filter(Boolean).map(message => t(message))),
   ].filter(Boolean);
 }
 
@@ -300,7 +302,7 @@ function DownloadManager({ onNavigate, active = true }) {
           loadSeriesList();
         }
         const name = data.path ? data.path.split(/[\\/]/).pop() : '';
-        const warning = [data.cleanupWarning && `分集删除未完全成功：${data.cleanupWarning}`, data.storageWarning]
+        const warning = [data.cleanupWarning && `分集删除未完全成功：${data.cleanupWarning}`, data.storageWarning, data.textWarning]
           .filter(Boolean).join('；');
         if (warning) showToast(`合并完成，但${warning}`, 'error');
         else if (data.cleanedCount) showToast(`合并完成，已删除 ${data.cleanedCount} 个分集文件`, 'success');
@@ -481,7 +483,7 @@ function DownloadManager({ onNavigate, active = true }) {
     } catch (error) { showToast(error.message || '移除记录失败，请重试', 'error'); }
   };
 
-  const renderMergeActions = record => (
+  const renderMergeActions = record => record.stage === 'exporting' ? null : (
     <div className="dm-merge-actions">
       {record.status === 'running' ? (
         <button type="button" className="icon-btn" title={t("取消合并")} aria-label={t("取消合并")}
@@ -600,20 +602,22 @@ function DownloadManager({ onNavigate, active = true }) {
     for (const task of orderedTasks) {
       const key = seriesKey(task);
       const group = groups.get(key) || { key, label: seriesLabel(task), seriesId: task.hongguoInfo?.series_id,
-        downloaded: [], remaining: [] };
-      (task.status === 'completed' ? group.downloaded : group.remaining).push(task);
+        downloaded: [], remaining: [], failed: [] };
+      const section = task.status === 'completed' ? 'downloaded' : task.status === 'failed' ? 'failed' : 'remaining';
+      group[section].push(task);
       groups.set(key, group);
     }
     for (const series of seriesList) {
       const key = `series:${series.series_id}`;
       if ((!activeFilter || activeFilter === key) && !groups.has(key)) {
-        groups.set(key, { key, label: series.series_title, seriesId: series.series_id, downloaded: [], remaining: [], libraryOnly: true });
+        groups.set(key, { key, label: series.series_title, seriesId: series.series_id,
+          downloaded: [], remaining: [], failed: [], libraryOnly: true });
       }
     }
     for (const [key, [record]] of mergesByProject) {
       if ((!activeFilter || activeFilter === key) && !groups.has(key)) {
         groups.set(key, { key, label: record.seriesTitle || record.outputName || t('合并记录'),
-          seriesId: record.seriesId, downloaded: [], remaining: [], mergeOnly: true });
+          seriesId: record.seriesId, downloaded: [], remaining: [], failed: [], mergeOnly: true });
       }
     }
     return [...groups.values()];
@@ -625,8 +629,9 @@ function DownloadManager({ onNavigate, active = true }) {
     if (projectContentRef.current) projectContentRef.current.scrollTop = 0;
   }, [viewedProject?.key]);
   const downloadSections = [
-    { key: 'downloaded', label: t('已下载') },
-    { key: 'remaining', label: t('未下载') },
+    { key: 'downloaded', label: t('已下载'), selectLabel: '选择《{0}》的全部已下载任务' },
+    { key: 'remaining', label: t('未下载'), selectLabel: '选择《{0}》的全部未下载任务' },
+    { key: 'failed', label: t('下载失败'), selectLabel: '选择《{0}》的全部下载失败任务' },
     { key: 'mergeOnly', label: t('合并记录') },
   ].map(section => ({ ...section, groups: taskGroups.filter(group =>
     group[section.key]?.length > 0 || (section.key === 'downloaded' && group.libraryOnly) ||
@@ -813,41 +818,40 @@ function DownloadManager({ onNavigate, active = true }) {
         <div className="dm-workspace">
           <div key={activeFilter} className="dm-list" role="region" aria-label={t("下载任务")} tabIndex={0}>
             {downloadSections.map(section => (
-              <section key={section.key} className="dm-download-section" aria-label={section.label}>
-                <h3 className="dm-download-section-title">{section.label}</h3>
-                {section.groups.map(group => {
-                  const groupTasks = section.key === 'mergeOnly' ? [] : group[section.key];
-                  const downloadedCount = group.downloaded.length;
-                  const totalCount = downloadedCount + group.remaining.length;
-                  const checkedCount = groupTasks.filter(task => selected.has(task.id)).length;
-                  const checked = checkedCount === groupTasks.length;
-                  const record = mergesByProject.get(group.key)?.[0];
-                  const outcome = mergeStatus(record);
-                  const checkLabel = section.key === 'downloaded'
-                    ? t("选择《{0}》的全部已下载任务", [group.label])
-                    : t("选择《{0}》的全部未下载任务", [group.label]);
-                  return (
-                    <div key={group.key} className="dm-project">
-                      {groupTasks.length > 0 && <label className="dm-project-check">
-                        <input type="checkbox" checked={checked}
-                          ref={input => { if (input) input.indeterminate = checkedCount > 0 && !checked; }}
-                          aria-label={checkLabel}
-                          onChange={event => selectProject(groupTasks, event.target.checked)} />
-                      </label>}
-                      <button type="button" className={`dm-episode-summary${groupTasks.length ? '' : ' dm-project-no-check'}`} aria-expanded={viewedProject?.key === group.key}
-                        aria-controls="dm-project-detail" onClick={() => viewProject(group.key)}>
-                        <span className="dm-episode-title" title={group.label}>{group.label}</span>
-                        {(group.seriesId != null || record) && <span className={`dm-merge-status status-tag status-${outcome.tone}`}>
-                          {t(outcome.label)}{outcome.percent != null && <> {outcome.percent}%</>}
-                        </span>}
-                        {totalCount > 0 && <span className="dm-episode-count"
-                          title={t("已下载 {0}/{1} 集", [downloadedCount, totalCount])}>{downloadedCount}/{totalCount}</span>}
-                        <ChevronRight size={16} aria-hidden="true" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </section>
+              <details key={section.key} className="dm-download-section" data-status={section.key} aria-label={section.label} open>
+                <summary className="dm-section-toggle">{section.label} · {section.groups.length}</summary>
+                <div className="dm-project-list">
+                  {section.groups.map(group => {
+                    const groupTasks = section.key === 'mergeOnly' ? [] : group[section.key];
+                    const downloadedCount = group.downloaded.length;
+                    const totalCount = downloadedCount + group.remaining.length + group.failed.length;
+                    const checkedCount = groupTasks.filter(task => selected.has(task.id)).length;
+                    const checked = checkedCount === groupTasks.length;
+                    const record = mergesByProject.get(group.key)?.[0];
+                    const outcome = mergeStatus(record);
+                    return (
+                      <div key={group.key} className="dm-project">
+                        {groupTasks.length > 0 && <label className="dm-project-check">
+                          <input type="checkbox" checked={checked}
+                            ref={input => { if (input) input.indeterminate = checkedCount > 0 && !checked; }}
+                            aria-label={t(section.selectLabel, [group.label])}
+                            onChange={event => selectProject(groupTasks, event.target.checked)} />
+                        </label>}
+                        <button type="button" className={`dm-episode-summary${groupTasks.length ? '' : ' dm-project-no-check'}`} aria-expanded={viewedProject?.key === group.key}
+                          aria-controls="dm-project-detail" onClick={() => viewProject(group.key)}>
+                          <span className="dm-episode-title" title={group.label}>{group.label}</span>
+                          {(group.seriesId != null || record) && <span className={`dm-merge-status status-tag status-${outcome.tone}`}>
+                            {t(outcome.label)}{outcome.percent != null && <> {outcome.percent}%</>}
+                          </span>}
+                          {totalCount > 0 && <span className="dm-episode-count"
+                            title={t("已下载 {0}/{1} 集", [downloadedCount, totalCount])}>{downloadedCount}/{totalCount}</span>}
+                          <ChevronRight size={16} aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
             ))}
           </div>
           <section id="dm-project-detail" ref={projectDetailRef} className="dm-project-detail" aria-label={t("项目分集")}>
@@ -908,8 +912,8 @@ function DownloadManager({ onNavigate, active = true }) {
               {taskGroups.map(group => (
                 <div className="dm-project-episodes" key={group.key} hidden={viewedProject?.key !== group.key}>
                   {downloadSections.filter(section => group[section.key]?.length > 0).map(section => (
-                    <section key={section.key} className="dm-detail-section" aria-label={section.label}>
-                      <h4>{section.label} · {group[section.key].length}</h4>
+                    <details key={section.key} className="dm-detail-section" data-status={section.key} aria-label={section.label} open>
+                      <summary className="dm-section-toggle">{section.label} · {group[section.key].length}</summary>
                       <div className="dm-episode-grid">
                         {group[section.key].map(task => {
                           const isSelected = selected.has(task.id);
@@ -933,7 +937,7 @@ function DownloadManager({ onNavigate, active = true }) {
                           );
                         })}
                       </div>
-                    </section>
+                    </details>
                   ))}
                 </div>
               ))}

@@ -652,6 +652,7 @@ async function crashedTemporary(overrides = {}) {
     h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
     const merge = await h.handlers['merge-series']({}, 'S');
     assert.equal(merge.success, true, merge.error); assert.equal(JSON.stringify(mergedInputs), JSON.stringify([own.savePath]));
+    await h.run('[...mergeRuns.values()][0]');
     const removed = await h.handlers['delete-series-files']({}, 'S');
     assert.equal(removed.success, false); assert.match(removed.error || removed.warning || '', /下载身份|保留/);
     assert.equal(removed.count, 2);

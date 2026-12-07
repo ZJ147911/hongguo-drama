@@ -87,6 +87,7 @@ const { fetchPublicDetails } = require('./src/native/public-details');
 const { fetchEpisodeComments } = require('./src/native/episode-comments');
 const { fetchDanmaku, setDeviceIdentityFile } = require('./src/native/danmaku');
 const { exportSeriesText } = require('./src/native/text-export');
+const { availableMergeOutput, mergeTextExports } = require('./src/native/merge-text');
 const { prepareNasExport, inspectNasEpisode, copyNasEpisode, nasEpisodeFilename, checkNasDirectory, nasDirectoryIdentityCurrent } = require('./src/native/nas-export');
 const mediaAccess = require('./src/native/media-access').createMediaAccess(process.env.VITE_DEV_SERVER_URL);
 const rendererSecurity = require('./src/native/renderer-security').createRendererSecurity(
@@ -3000,7 +3001,7 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
     const sid = String(seriesId);
     const entry = seriesRegistry.find(s => String(s.series_id) === sid);
     const seriesTitle = entry?.series_title || downloadTasks.find(t => String(t.hongguoInfo?.series_id) === sid)?.hongguoInfo.series_title || '未命名短剧';
-    const { dir, ordered } = collectSeriesEpisodeFiles(sid, seriesTitle);
+    const { ordered } = collectSeriesEpisodeFiles(sid, seriesTitle);
     if (!ordered.length) return { success: false, error: '该剧还没有已下载完成的分集' };
     const mergedPaths = new Set(ordered.map(episode => episode.path));
     const sourceTaskIds = options?.deleteSources === true
@@ -3008,7 +3009,7 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
       : [];
     const ffmpegPath = resolveFfmpeg('ffmpeg'), ffprobePath = resolveFfmpeg('ffprobe');
     if (!ffmpegPath || !ffprobePath) return { success: false, error: '未找到完整 FFmpeg 工具，无法检查并合并分集' };
-    if (mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
+    if (mergeRuns.size || mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
     let precheckedInfos;
     if (options?.require1080 === true) {
       const below1080 = [];
@@ -3031,14 +3032,25 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
         return { success: false, code: 'MERGE_1080_UNAVAILABLE', error: `${shown}${more}；请选择快速合并或兼容合并。` };
       }
       // Probing yields to other IPC requests; re-check before synchronously creating and saving a task.
-      if (mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
+      if (mergeRuns.size || mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
     }
-    const outDir = dir || path.dirname(ordered[0].path);
     const baseName = outputName && String(outputName).trim() ? sanitizeFolderName(normalizeDownloadNumbers(outputName))
       : `${sanitizeFolderName(normalizeDownloadNumbers(seriesTitle))}_合集`;
     if (!baseName || baseName === '.' || baseName === '..') return { success: false, error: '请输入有效输出名称' };
-    let output = path.join(outDir, `${baseName}.mp4`);
-    for (let number = 2; fs.existsSync(output); number++) output = path.join(outDir, `${baseName} (${number}).mp4`);
+    const root = String(getCurrentSettings().root || '').trim() || app.getPath('downloads');
+    const canonicalDir = seriesDownloadDir(root, sid, seriesTitle);
+    const seriesFolders = [canonicalDir, seriesDownloadDir(root, sid, seriesTitle, true)].map(directory => path.basename(directory));
+    const sourceDirs = new Set(ordered.map(episode => path.dirname(episode.path)));
+    const outDir = path.resolve([...sourceDirs].find(directory => seriesFolders.includes(path.basename(directory))) || canonicalDir);
+    fs.mkdirSync(outDir, { recursive: true });
+    if (!fs.lstatSync(outDir).isDirectory()) throw new Error('合集保存目录不可用');
+    const outputIdentity = readDirectoryIdentity(outDir);
+    const output = availableMergeOutput(outDir, baseName);
+    const checkOutput = () => validateDirectoryIdentity(outputIdentity, output);
+    const reviewNames = [seriesTitle, normalizeDownloadNumbers(seriesTitle)]
+      .map(title => `${sanitizeFolderName(title) || '红果短剧'}.reviews.json`);
+    const reviewPaths = [...new Set([outDir, ...sourceDirs].flatMap(directory =>
+      reviewNames.map(name => path.join(directory, name))))];
     const totalBytes = ordered.reduce((sum, e) => sum + fs.statSync(e.path).size, 0);
     const id = 'merge_' + randomUUID();
     const task = { id, seriesId: sid, seriesTitle, output, outputName: path.basename(output), total: ordered.length,
@@ -3051,10 +3063,14 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
     const { runMerge } = require('./src/native/merge-runner');
     const run = (async () => {
       try {
-        await runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe: probeVideoInfo,
-          precheckedInfos, pickEncoder: pickH264Encoder, compatible: !!options?.compatible,
+        const durations = await runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe: probeVideoInfo,
+          precheckedInfos, pickEncoder: pickH264Encoder, compatible: !!options?.compatible, checkOutput,
           update: () => { const { child, ...data } = task; sendToRenderer('merge-progress', data); } });
         if (task.status === 'completed') {
+          task.status = 'running';
+          task.stage = 'exporting';
+          task.stageText = '整理合集附属文件';
+          sendToRenderer('merge-progress', { ...task });
           const info = await probeVideoInfo(ffprobePath, output, task, true);
           const expected = Number(task.totalDuration) || 0;
           const tolerance = Math.max(2, expected * 0.02);
@@ -3065,6 +3081,12 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
           }
           task.verified = '合并输出时长与轨道校验通过';
           task.fileIdentity = readFileIdentity(output);
+          const text = await mergeTextExports({ output, ordered, durations, seriesId: sid, seriesTitle, reviewPaths, checkOutput });
+          task.textFileCount = text.written;
+          if (text.failures) task.textWarning = '部分合集附属文件未能写入';
+          task.status = 'completed';
+          task.stage = 'completed';
+          task.stageText = '合并完成';
           if (options?.deleteSources === true) {
             const cleanup = await deleteTaskRecords(sourceTaskIds.filter(taskId => {
               const source = downloadTasks.find(item => item.id === taskId);
@@ -3084,6 +3106,7 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
         if (!saveMergeTasks()) task.storageWarning = '合并记录未保存，导出文件状态请以磁盘为准';
         sendToRenderer(task.status === 'completed' ? 'merge-completed' : 'merge-failed', {
           id, path: output, error: task.error, verified: task.verified, storageWarning: task.storageWarning,
+          textWarning: task.textWarning,
           cleanedCount: task.cleanedCount || 0, cleanedBytes: task.cleanedBytes || 0, cleanupWarning: task.cleanupWarning || '',
         });
       }
@@ -3097,6 +3120,7 @@ ipcMain.handle('cancel-merge', async (event, id) => {
   const task = mergeTasks.find(m => m.id === id);
   if (!task) return { success: false, error: '任务不存在' };
   if (task.status !== 'running') return { success: false, error: '任务已结束' };
+  if (task.stage === 'exporting') return { success: false, error: '正在整理合集附属文件，请稍候' };
   task.cancelled = true;
   require('./src/native/merge-runner').stopMergeChildren(task);
   return { success: true };
