@@ -1989,6 +1989,16 @@ ipcMain.handle('search-window-show', async (event, visible, sourceUrl) => {
 // 已登记的短剧档案（不含被用户移除的）
 ipcMain.handle('get-series-list', async (event, options) => {
   const list = visibleSeries();
+  if (options?.downloadSummary === true) {
+    return list.map(series => {
+      const { ordered } = collectSeriesEpisodeFiles(series.series_id, series.series_title);
+      return {
+        ...series,
+        hasDownloadedEpisodes: ordered.length > 0,
+        untrackedEpisodeIndexes: ordered.filter(episode => !episode.completedTask).map(episode => episode.vid_index),
+      };
+    });
+  }
   // 合并候选与实际合并共用磁盘检查，不能把在线播放档案当成已下载。
   return options?.downloadedOnly === true
     ? list.filter(series => collectSeriesEpisodeFiles(series.series_id, series.series_title).ordered.length > 0)
@@ -2461,6 +2471,10 @@ ipcMain.handle('get-merge-tasks', async () => {
   const deadline = Date.now() + SERIES_SCAN_REACHABILITY_MS;
   return Promise.all(mergeTasks.map(async ({ child, ...task }) => {
     if (task.status !== 'completed') return task;
+    if (task.seriesTotal == null) {
+      const series = seriesRegistry.find(entry => String(entry.series_id) === String(task.seriesId));
+      task.seriesTotal = seriesEpisodeTotal(series) || null;
+    }
     try {
       const stat = task.output && await withDeadline(fsp.lstat(task.output), deadline);
       return { ...task, outputAvailable: Boolean(stat && stat.isFile() && stat.size > 0) };
@@ -2474,6 +2488,11 @@ function seriesDownloadDir(root, seriesId, seriesTitle, legacy = false) {
   const title = sanitizeFolderName(legacy ? seriesTitle : normalizeDownloadNumbers(seriesTitle)) || '未命名短剧';
   const suffix = createHash('sha256').update(String(seriesId)).digest('hex').slice(0, 12);
   return path.join(root, String(seriesId).startsWith('dramabox:') ? 'DramaBox' : String(seriesId).startsWith('reelshort:') ? 'ReelShort' : String(seriesId).startsWith('hema:') ? '河马短剧' : String(seriesId).startsWith('xifan:') ? '西饭短剧' : '红果短剧', `${title}-${suffix}`);
+}
+
+function seriesEpisodeTotal(series) {
+  const total = Number(series?.total);
+  return Math.max(Number.isSafeInteger(total) ? total : 0, series?.episodes?.length || 0);
 }
 
 function seriesDirectoryCandidates(seriesId, seriesTitle, tasks) {
@@ -2935,7 +2954,8 @@ function collectSeriesEpisodeFiles(seriesId, seriesTitle) {
     if (!idx) continue;
     const prev = byIndex.get(idx);
     if (!prev || (t.startTime || 0) > (prev.startTime || 0)) {
-      byIndex.set(idx, { vid_index: idx, startTime: t.startTime || 0, path: t.savePath, filename: t.filename || path.basename(t.savePath) });
+      byIndex.set(idx, { vid_index: idx, startTime: t.startTime || 0, path: t.savePath,
+        filename: t.filename || path.basename(t.savePath), completedTask: t.status === 'completed' });
     }
   }
 
@@ -2975,7 +2995,7 @@ function collectSeriesEpisodeFiles(seriesId, seriesTitle) {
         byIndex.set(idx, { vid_index: idx, path: full, filename: name });
       }
       if (shared || foreignOutputs.has(full) || downloadTasks.some(task => task.savePath === full)) continue;
-      const stem = name.replace(/(?: \(\d+\))?\.mp4$/, '');
+      const stem = name.replace(/(?:_未下齐_已合并\d+集)?(?: \(\d+\))?\.mp4$/, '');
       for (const title of safeTitles) {
         if (name.endsWith('.mp4') && (stem === title + '_合集' || stem === title + ' 合集')) mergedPaths.add(full);
         if (name === title + '.ffconcat.txt') concatPaths.add(full);
@@ -3034,6 +3054,14 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
       // Probing yields to other IPC requests; re-check before synchronously creating and saving a task.
       if (mergeRuns.size || mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
     }
+    const knownIndexes = new Set(ordered.map(episode => episode.vid_index));
+    for (const task of downloadTasks) {
+      if (String(task.hongguoInfo?.series_id) !== sid) continue;
+      const index = Number(task.hongguoInfo.vid_index);
+      if (Number.isSafeInteger(index) && index > 0) knownIndexes.add(index);
+    }
+    const seriesTotal = Math.max(seriesEpisodeTotal(entry), knownIndexes.size);
+    const incomplete = ordered.length < seriesTotal;
     const baseName = outputName && String(outputName).trim() ? sanitizeFolderName(normalizeDownloadNumbers(outputName))
       : `${sanitizeFolderName(normalizeDownloadNumbers(seriesTitle))}_合集`;
     if (!baseName || baseName === '.' || baseName === '..') return { success: false, error: '请输入有效输出名称' };
@@ -3045,7 +3073,7 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
     fs.mkdirSync(outDir, { recursive: true });
     if (!fs.lstatSync(outDir).isDirectory()) throw new Error('合集保存目录不可用');
     const outputIdentity = readDirectoryIdentity(outDir);
-    const output = availableMergeOutput(outDir, baseName);
+    const output = availableMergeOutput(outDir, incomplete ? `${baseName}_未下齐_已合并${ordered.length}集` : baseName);
     const checkOutput = () => validateDirectoryIdentity(outputIdentity, output);
     const reviewNames = [seriesTitle, normalizeDownloadNumbers(seriesTitle)]
       .map(title => `${sanitizeFolderName(title) || '红果短剧'}.reviews.json`);
@@ -3053,7 +3081,7 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
       reviewNames.map(name => path.join(directory, name))))];
     const totalBytes = ordered.reduce((sum, e) => sum + fs.statSync(e.path).size, 0);
     const id = 'merge_' + randomUUID();
-    const task = { id, seriesId: sid, seriesTitle, output, outputName: path.basename(output), total: ordered.length,
+    const task = { id, seriesId: sid, seriesTitle, output, outputName: path.basename(output), total: ordered.length, seriesTotal: seriesTotal || null,
       deleteSourcesAfterMerge: options?.deleteSources === true,
       done: 0, checked: 0, progress: 0, status: 'running', stage: 'checking', stageText: '检查分集', totalBytes,
       totalDuration: 0, codecWarning: '', error: '', startTime: Date.now(), elapsedSeconds: 0, speed: 0, etaSeconds: null };

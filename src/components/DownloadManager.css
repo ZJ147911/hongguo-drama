@@ -241,6 +241,7 @@ details[open] > .dm-section-toggle { margin-bottom: 6px; }
 }
 
 .dm-episode-count { flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dm-episode-incomplete { color: var(--warning); font-weight: 600; }
 .dm-merge-status.status-tag {
   flex-shrink: 0;
   padding: 3px 8px;

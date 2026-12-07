@@ -70,12 +70,18 @@ const checks = [
     h.context.probeVideoInfo = async () => ({ duration: 20, w: 1080, h: 1920, audio: false });
     const inputs = ['ep1.mp4', 'ep3.mp4'].map(name => path.join(h.root, name));
     for (const input of inputs) fs.writeFileSync(input, 'original');
-    h.context.collectSeriesEpisodeFiles = () => ({ dir: h.root, ordered: [{ path: inputs[0], vid_index: 1 }, { path: inputs[1], vid_index: 3 }] });
+    h.context.collectSeriesEpisodeFiles = () => ({ dir: h.root,
+      ordered: [{ path: inputs[0], vid_index: 1, completedTask: true }, { path: inputs[1], vid_index: 3 }] });
+    h.run("seriesRegistry = [{ series_id: '1', series_title: '未命名短剧', total: 4 }]");
+    const [summary] = await h.handlers['get-series-list']({}, { downloadSummary: true });
+    assert.equal(summary.hasDownloadedEpisodes, true);
+    assert.deepEqual(Array.from(summary.untrackedEpisodeIndexes), [3]);
     h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
     const dir = h.context.seriesDownloadDir(h.root, '1', '未命名短剧');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, '未命名短剧_合集.mp4'), 'first');
-    fs.writeFileSync(path.join(dir, '未命名短剧_合集 (2).comments.json'), 'second');
+    const basename = '未命名短剧_合集_未下齐_已合并2集';
+    fs.writeFileSync(path.join(dir, basename + '.mp4'), 'first');
+    fs.writeFileSync(path.join(dir, basename + ' (2).comments.json'), 'second');
     const writeText = (name, kind, index, items) => {
       fs.writeFileSync(path.join(h.root, name), JSON.stringify({ kind, series_id: '1', episode_index: index, items }));
     };
@@ -85,11 +91,11 @@ const checks = [
     writeText('未命名短剧.reviews.json', 'reviews', undefined, [{ content: 'review' }]);
     const result = await h.handlers['merge-series']({}, '1');
     assert.equal(result.success, true, result.error);
-    assert.equal(result.outputName, '未命名短剧_合集 (3).mp4');
+    assert.equal(result.outputName, basename + ' (3).mp4');
     assert.equal(path.dirname(result.output), dir);
     await h.run('[...mergeRuns.values()][0]');
-    assert.equal(fs.readFileSync(path.join(dir, '未命名短剧_合集.mp4'), 'utf8'), 'first');
-    assert.equal(fs.readFileSync(path.join(dir, '未命名短剧_合集 (2).comments.json'), 'utf8'), 'second');
+    assert.equal(fs.readFileSync(path.join(dir, basename + '.mp4'), 'utf8'), 'first');
+    assert.equal(fs.readFileSync(path.join(dir, basename + ' (2).comments.json'), 'utf8'), 'second');
     const readText = kind => JSON.parse(fs.readFileSync(result.output.replace(/\.mp4$/, `.${kind}.json`), 'utf8'));
     assert.deepEqual(readText('danmaku').items.map(item => [item.episode_index, item.episode_time, item.time]), [[1, 0.25, 0.25], [3, 1.5, 9.5]]);
     const comments = readText('comments');
@@ -97,6 +103,7 @@ const checks = [
     assert.equal(comments.items[0].episode_index, 3);
     assert.equal(readText('reviews').items[0].content, 'review');
     assert.equal(h.run('mergeTasks[0].textFileCount'), 3);
+    assert.equal(h.run('mergeTasks[0].seriesTotal'), 4);
   }],
   ['startup cleans abandoned merge work only in recorded output directories', async () => {
     const h = fixture(), dir = path.join(h.root, 'series'); fs.mkdirSync(dir);

@@ -43,6 +43,7 @@ function mergeStatus(task) {
   if (task?.status === 'completed') {
     if (task.outputAvailable === false) return { label: '合集文件缺失', tone: 'failed' };
     if (task.outputAvailable === null) return { label: '合集暂无法验证', tone: 'stopped' };
+    if (task.total < task.seriesTotal) return { label: '部分合并', tone: 'pending' };
     return { label: '已合并', tone: 'completed' };
   }
   if (task?.status === 'failed') return { label: '合并失败', tone: 'failed' };
@@ -112,7 +113,9 @@ function mergeDetails(task) {
   return [
     running && task.stageText && t(task.stageText),
     running && task.method && task.method !== task.stageText && t(task.method),
-    task.status === 'completed' && t('已合并 {0} 集', [task.done || task.total || 0]),
+    task.status === 'completed' && (task.total < task.seriesTotal
+      ? t('已合并 {0}/{1} 集', [task.total, task.seriesTotal])
+      : t('已合并 {0} 集', [task.done || task.total || 0])),
     task.outputName,
     task.textFileCount > 0 && t('已汇总 {0} 个附属文件', [task.textFileCount]),
     task.outputBytes > 0 && fmtBytes(task.outputBytes),
@@ -153,6 +156,7 @@ function DownloadManager({ onNavigate, active = true }) {
   const requests = useRef({ tasks: 0, queue: 0, series: 0, merges: 0 });
   const taskIndex = useRef(new Map());
   const downloadedSeries = useRef(new Set());
+  const untrackedEpisodes = useRef(new Map());
 
   const refresh = useCallback(async (verifyFiles = false) => {
     const request = ++requests.current.tasks;
@@ -182,16 +186,21 @@ function DownloadManager({ onNavigate, active = true }) {
   const loadSeriesList = useCallback(async (verifyFiles = true) => {
     const request = ++requests.current.series;
     try {
-      let list = (await window.electronAPI.getSeriesList(verifyFiles ? { downloadedOnly: true } : undefined)) || [];
+      const list = (await window.electronAPI.getSeriesList(verifyFiles
+        ? { downloadedOnly: true, downloadSummary: true } : undefined)) || [];
       if (!activeRef.current || request !== requests.current.series) return;
-      if (verifyFiles) downloadedSeries.current = new Set(list.map(series => String(series.series_id)));
-      else list = list.filter(series => downloadedSeries.current.has(String(series.series_id)));
+      if (verifyFiles) {
+        downloadedSeries.current = new Set(list.filter(series => series.hasDownloadedEpisodes !== false)
+          .map(series => String(series.series_id)));
+        untrackedEpisodes.current = new Map(list.map(series => [String(series.series_id), series.untrackedEpisodeIndexes || []]));
+      }
       setSeriesList(list);
     } catch (_) {}
   }, []);
 
   useEffect(() => {
-    if (!mergeAsk || seriesList.some(series => String(series.series_id) === String(mergeAsk.series_id))) return;
+    if (!mergeAsk || seriesList.some(series => String(series.series_id) === String(mergeAsk.series_id)
+      && downloadedSeries.current.has(String(series.series_id)))) return;
     mergeDialogGenerationRef.current += 1;
     setMergeAsk(null);
     setMergeError('');
@@ -597,6 +606,7 @@ function DownloadManager({ onNavigate, active = true }) {
     }
     return projects;
   }, [mergeTasks]);
+  const seriesById = useMemo(() => new Map(seriesList.map(series => [String(series.series_id), series])), [seriesList]);
   const taskGroups = useMemo(() => {
     const groups = new Map();
     for (const task of orderedTasks) {
@@ -609,7 +619,7 @@ function DownloadManager({ onNavigate, active = true }) {
     }
     for (const series of seriesList) {
       const key = `series:${series.series_id}`;
-      if ((!activeFilter || activeFilter === key) && !groups.has(key)) {
+      if (downloadedSeries.current.has(String(series.series_id)) && (!activeFilter || activeFilter === key) && !groups.has(key)) {
         groups.set(key, { key, label: series.series_title, seriesId: series.series_id,
           downloaded: [], remaining: [], failed: [], libraryOnly: true });
       }
@@ -620,8 +630,20 @@ function DownloadManager({ onNavigate, active = true }) {
           seriesId: record.seriesId, downloaded: [], remaining: [], failed: [], mergeOnly: true });
       }
     }
+    for (const group of groups.values()) {
+      if (group.mergeOnly) continue;
+      const id = String(group.seriesId);
+      const series = seriesById.get(id);
+      const downloaded = new Set(untrackedEpisodes.current.get(id));
+      const episodeKey = task => Number(task.hongguoInfo?.vid_index) || task.id;
+      for (const task of group.downloaded) downloaded.add(episodeKey(task));
+      const all = new Set(downloaded);
+      for (const task of [...group.remaining, ...group.failed]) all.add(episodeKey(task));
+      group.downloadedCount = downloaded.size;
+      group.totalCount = Math.max(all.size, Number(series?.total) || 0, series?.episodes?.length || 0);
+    }
     return [...groups.values()];
-  }, [orderedTasks, seriesList, activeFilter, mergesByProject]);
+  }, [orderedTasks, seriesList, seriesById, activeFilter, mergesByProject]);
   const viewedProject = viewProjectKey === '' ? undefined : taskGroups.find(group => group.key === viewProjectKey)
     || taskGroups.find(group => mergesByProject.get(group.key)?.[0]?.status === 'running')
     || taskGroups.find(group => group.downloaded.length || group.libraryOnly || group.mergeOnly);
@@ -640,7 +662,8 @@ function DownloadManager({ onNavigate, active = true }) {
   const [currentMerge, ...olderMerges] = mergesByProject.get(viewedProject?.key) || [];
   const currentMergeDetails = currentMerge ? mergeDetails(currentMerge) : [];
   const mergeInfoOpen = active && mergeInfoId === currentMerge?.id;
-  const mergeTarget = viewedProject && seriesList.find(series => String(series.series_id) === String(viewedProject.seriesId));
+  const viewedSeriesId = String(viewedProject?.seriesId);
+  const mergeTarget = downloadedSeries.current.has(viewedSeriesId) ? seriesById.get(viewedSeriesId) : undefined;
   const mergeBusy = merging || mergeTasks.some(task => task.status === 'running');
   const detailTasks = viewedProject ? orderedTasks.filter(task => seriesKey(task) === viewedProject.key) : [];
   const task = detailTasks.find(task => task.id === inspectedTaskId && selected.has(task.id))
@@ -823,8 +846,8 @@ function DownloadManager({ onNavigate, active = true }) {
                 <div className="dm-project-list">
                   {section.groups.map(group => {
                     const groupTasks = section.key === 'mergeOnly' ? [] : group[section.key];
-                    const downloadedCount = group.downloaded.length;
-                    const totalCount = downloadedCount + group.remaining.length + group.failed.length;
+                    const { downloadedCount, totalCount } = group;
+                    const incomplete = downloadedCount < totalCount;
                     const checkedCount = groupTasks.filter(task => selected.has(task.id)).length;
                     const checked = checkedCount === groupTasks.length;
                     const record = mergesByProject.get(group.key)?.[0];
@@ -843,8 +866,10 @@ function DownloadManager({ onNavigate, active = true }) {
                           {(group.seriesId != null || record) && <span className={`dm-merge-status status-tag status-${outcome.tone}`}>
                             {t(outcome.label)}{outcome.percent != null && <> {outcome.percent}%</>}
                           </span>}
-                          {totalCount > 0 && <span className="dm-episode-count"
-                            title={t("已下载 {0}/{1} 集", [downloadedCount, totalCount])}>{downloadedCount}/{totalCount}</span>}
+                          {totalCount > 0 && <span className={`dm-episode-count${incomplete ? ' dm-episode-incomplete' : ''}`}
+                            title={t("已下载 {0}/{1} 集", [downloadedCount, totalCount])}>
+                            {incomplete && <>{t("未下齐")} </>}{downloadedCount}/{totalCount}
+                          </span>}
                           <ChevronRight size={16} aria-hidden="true" />
                         </button>
                       </div>
@@ -885,7 +910,8 @@ function DownloadManager({ onNavigate, active = true }) {
                 )}
                 {currentMerge && renderMergeActions(currentMerge)}
                 {mergeTarget && <button type="button" className="btn btn-outline btn-sm"
-                  onClick={() => openMergeDialog(mergeTarget)} disabled={mergeBusy} title={t("把该剧已下载的分集合并成单个 mp4")}>
+                  onClick={() => openMergeDialog({ ...mergeTarget, downloadedCount: viewedProject.downloadedCount, totalCount: viewedProject.totalCount })}
+                  disabled={mergeBusy} title={t("把该剧已下载的分集合并成单个 mp4")}>
                   <Layers size={15} />{t(merging ? '合并中...' : '合并整部剧')}
                 </button>}
                 {viewedProject && <button type="button" className="icon-btn" aria-label={t("关闭")} title={t("关闭")}
@@ -1028,6 +1054,9 @@ function DownloadManager({ onNavigate, active = true }) {
               <Layers size={17} />{t("合并整部剧")}</div>
             <div className="player-confirm-msg">
               <p>{t("将《")}{mergeAsk.series_title}{t("》的全部已下载分集合并为一个 mp4。未下载的分集不会自动补齐。")}</p>
+              {mergeAsk.downloadedCount < mergeAsk.totalCount && <p className="dm-episode-incomplete">
+                {t("未下齐（{0}/{1} 集），合集文件名会标记为未下齐。", [mergeAsk.downloadedCount, mergeAsk.totalCount])}
+              </p>}
               <p><b>{t("高质量分辨率合并")}</b>{t("：逐集检查实际文件，全部达到1080P才能开始；有低清分集请选快速或兼容合并。")}</p>
               <p><b>{t("快速合并")}</b>{t("：优先无损拼接，保留每段原分辨率，部分设备可能不兼容。")}</p>
               <p><b>{t("兼容合并")}</b>{t("：必要时转为H.264/AAC，仍保留每段原分辨率，处理较慢。")}</p>

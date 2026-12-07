@@ -359,10 +359,15 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     let submitted;
     const ui = mount({
       getDownloadTasks: async () => tasks,
-      getSeriesList: async () => [{ series_id: 'B', series_title: '乙剧' }, { series_id: 'A', series_title: '甲剧' }],
+      getSeriesList: async options => [
+        { series_id: 'B', series_title: '乙剧', total: 1 },
+        { series_id: 'A', series_title: '甲剧', total: 6,
+          ...(options?.downloadSummary ? { untrackedEpisodeIndexes: [5] } : {}) },
+        { series_id: 'C', series_title: '丙剧', total: 3, hasDownloadedEpisodes: false },
+      ],
       getMergeTasks: async () => [
         { id: 'gone', seriesId: 'B', status: 'completed', total: 3, outputAvailable: false },
-        { id: 'exists', seriesId: 'A', status: 'completed', total: 1, outputAvailable: true },
+        { id: 'exists', seriesId: 'A', status: 'completed', total: 1, seriesTotal: 6, outputAvailable: true },
       ],
       mergeSeries: async (...args) => {
         submitted = args;
@@ -372,7 +377,7 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     await ui.flush();
     const section = label => ui.find(node => node.props.className === 'dm-download-section' && node.props['aria-label'] === label);
     const checkbox = (title, label) => ui.find(node => node.props['aria-label'] === `选择《${title}》的全部${label}任务`);
-    const projectCounts = () => ui.nodes().filter(node => node.props.className === 'dm-episode-count');
+    const projectCounts = () => ui.nodes().filter(node => node.props.className?.startsWith('dm-episode-count'));
     for (const [label, count] of [['已下载', 2], ['未下载', 2], ['下载失败', 1]]) {
       const group = section(label);
       assert.equal(group.type, 'details');
@@ -380,9 +385,12 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
       assert.equal(group.children[1].children.length, count);
     }
     const statuses = ui.nodes().filter(node => node.props.className?.startsWith('dm-merge-status')).map(node => node.children[0]);
-    for (const status of ['已合并', '未合并', '合集文件缺失']) assert.ok(statuses.includes(status));
-    assert.equal(projectCounts().filter(node => node.children.join('') === '1/4').length, 3);
-    assert.ok(projectCounts().some(node => node.children.join('') === '0/1'));
+    for (const status of ['部分合并', '未合并', '合集文件缺失']) assert.ok(statuses.includes(status));
+    assert.equal(projectCounts().filter(node => node.props.title === '已下载 2/6 集'
+      && node.props.className.includes('dm-episode-incomplete')).length, 3);
+    assert.ok(projectCounts().some(node => node.props.title === '已下载 0/3 集'));
+    assert.ok(projectCounts().some(node => node.props.title === '已下载 1/1 集'
+      && !node.props.className.includes('dm-episode-incomplete')));
     checkbox('甲剧', '下载失败').props.onChange({ target: { checked: true } });
     ui.render();
     assert.deepEqual(rows(ui).filter(node => node.props['aria-pressed']).map(node => node.props['aria-label']),
@@ -406,21 +414,22 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     assert.equal(tooltip(), undefined);
     info.props.onPointerEnter();
     ui.render();
-    assert.ok(tooltip().children.some(node => node.children.includes('已合并 1 集')));
+    assert.ok(tooltip().children.some(node => node.children.includes('已合并 1/6 集')));
     info.props.onPointerLeave({ currentTarget: { matches: () => false } });
     ui.render();
     assert.equal(tooltip(), undefined);
     ui.button('合并整部剧').props.onClick();
     ui.render();
     assert.ok(ui.text().includes('《甲剧》'));
+    assert.ok(ui.text().includes('未下齐（2/6 集）'));
     await ui.button('智能快速合并').props.onClick();
     assert.equal(submitted[0], 'A');
     ui.emit('onDownloadCompleted', { id: 't2' });
     ui.emit('onDownloadProgress', { id: 't6', progress: 10 });
     ui.advance(250);
     await ui.flush();
-    assert.ok(projectCounts().some(node => node.children.join('') === '2/4'));
-    assert.equal(projectCounts().some(node => node.children.join('') === '1/4'), false);
+    assert.ok(projectCounts().some(node => node.props.title === '已下载 3/6 集'));
+    assert.equal(projectCounts().some(node => node.props.title === '已下载 2/6 集'), false);
     const detail = ui.find(node => node.props.className === 'dm-project-episodes' && !node.props.hidden);
     const remaining = detail.children.find(node => node?.props?.['data-status'] === 'remaining');
     assert.equal(remaining.children[1].children[0].props['aria-label'], '第6集 · 下载中');
