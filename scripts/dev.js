@@ -11,6 +11,8 @@ const net = require('net');
 const path = require('path');
 
 const PREFERRED_PORT = 5173; // 与 vite.config.js 保持一致
+const PREFERRED_RENDERER_DEBUG_PORT = 9222;
+const PREFERRED_MAIN_DEBUG_PORT = 9229;
 const HOST = '127.0.0.1';
 
 // 检查端口是否被占用（返回 true=占用）
@@ -59,6 +61,33 @@ async function main() {
     console.log(`\n[启动检查] 端口 ${PREFERRED_PORT} 空闲，正常启动\n`);
   }
 
+  const electronArgs = ['.'];
+  if (process.argv.includes('--debug')) {
+    const vscode = process.argv.includes('--vscode');
+    const rendererPort = vscode
+      ? PREFERRED_RENDERER_DEBUG_PORT
+      : await findFreePort(Math.max(PREFERRED_RENDERER_DEBUG_PORT, port + 1));
+    const mainPort = vscode
+      ? PREFERRED_MAIN_DEBUG_PORT
+      : await findFreePort(Math.max(PREFERRED_MAIN_DEBUG_PORT, rendererPort + 1));
+    if (vscode) {
+      for (const debugPort of [rendererPort, mainPort]) {
+        if (port === debugPort || await checkPort(debugPort)) {
+          throw new Error(`VS Code 调试端口 ${debugPort} 已被占用，请关闭占用端口的程序后重试`);
+        }
+      }
+    }
+    // 等 VS Code 连接 Inspector 后再执行主进程入口，以便命中启动断点。
+    const inspectorFlag = vscode ? '--inspect-brk' : '--inspect';
+    electronArgs.unshift(
+      `${inspectorFlag}=${HOST}:${mainPort}`,
+      `--remote-debugging-address=${HOST}`,
+      `--remote-debugging-port=${rendererPort}`,
+    );
+    console.log(`[调试] Electron 主进程 ${HOST}:${mainPort}`);
+    console.log(`[调试] React 渲染进程 ${HOST}:${rendererPort}`);
+  }
+
   // 直接管理子进程，避免退出时仅结束 npx 外壳而留下 Vite 监听端口。
   const vite = spawn(process.execPath, [viteCli, '--port', String(port), '--strictPort', '--host', HOST], {
     stdio: 'inherit',
@@ -87,7 +116,7 @@ async function main() {
 
   const env = { ...process.env, VITE_DEV_SERVER_URL: `http://${HOST}:${port}` };
   delete env.ELECTRON_RUN_AS_NODE;
-  electron = spawn(electronPath, ['.'], {
+  electron = spawn(electronPath, electronArgs, {
     stdio: 'inherit',
     env,
   });

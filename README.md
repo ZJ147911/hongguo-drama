@@ -282,6 +282,17 @@ https://github.com/user-attachments/assets/b95f4f60-b57c-495f-a30e-62ac2b0bda11
 
 到 [Issues](https://github.com/jackotom/hongguo-drama/issues) 提供应用版本、操作系统与芯片类型、来源、复现步骤和错误提示。截图与日志请移除账号信息、Cookie、代理凭据及个人文件路径。
 
+## 本地开发调试
+
+在 Windows 上安装 Node.js 22.12 或更新版本后，双击项目根目录的 [开发模式.bat](开发模式.bat)。脚本会在需要时安装依赖，准备软件播放器资源，并启动带热更新的 Vite 开发服务器和 Electron 窗口。
+
+- **Electron 主进程**默认监听 `127.0.0.1:9229`，可用 Node.js 调试器连接。
+- **React 渲染进程**默认监听 `127.0.0.1:9222`，可在 Chrome 的 `chrome://inspect/#devices` 中通过 **Configure** 添加地址，再打开应用页面的 **inspect**。
+
+批处理脚本会在端口被占用时切换端口。按终端显示的实际地址连接，按 `Ctrl+C` 退出。
+
+在 VS Code 打开项目根目录并运行 `npm ci` 后，按 **F5** 启动 **调试红果短剧**。VS Code 会自动连接 Electron 主进程和 React 渲染进程。该入口使用本机端口 `9229` 和 `9222`。
+
 ## 从源码构建 Mac 版
 
 <details>

@@ -1,0 +1,13 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "准备软件播放器资源",
+      "type": "process",
+      "command": "node",
+      "args": ["scripts/setup-software-player.cjs"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ]
+}

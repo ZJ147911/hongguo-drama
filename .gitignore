@@ -35,7 +35,9 @@ out/
 
 # 临时文件与缓存
 .zcode/
-.vscode/
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
 .idea/
 *.log
 npm-debug.log*

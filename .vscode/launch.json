@@ -1,0 +1,34 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "调试红果短剧",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/dev.js",
+      "args": ["--debug", "--vscode"],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "准备软件播放器资源",
+      "attachSimplePort": 9229,
+      "autoAttachChildProcesses": false,
+      "console": "internalConsole",
+      "outputCapture": "std",
+      "skipFiles": ["<node_internals>/**"],
+      "serverReadyAction": {
+        "action": "startDebugging",
+        "pattern": "DevTools listening on ws://127\\.0\\.0\\.1:9222/devtools/browser/",
+        "killOnServerStop": true,
+        "config": {
+          "name": "红果短剧渲染进程",
+          "type": "chrome",
+          "request": "attach",
+          "address": "127.0.0.1",
+          "port": 9222,
+          "timeout": 30000,
+          "urlFilter": "http://127.0.0.1:*/*",
+          "webRoot": "${workspaceFolder}"
+        }
+      }
+    }
+  ]
+}
