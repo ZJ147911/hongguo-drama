@@ -275,8 +275,10 @@ test('NAS IPC can create a series folder while older callers retain the selected
   assert.equal(result.success, true, result.error);
   assert.equal(path.dirname(result.directory), h.target);
   assert.notEqual(result.directory, h.target);
+  assert.match(path.basename(result.directory), /^示例剧第2季-[a-f0-9]{12}$/);
   assert.ok(fs.existsSync(path.join(result.directory, 'tvshow.nfo')));
   assert.equal(h.run('downloadTasks[0].nasDestination.directory'), result.directory);
+  assert.match(h.run('downloadTasks[0].filename'), /^示例剧第2季 S02E\d{3}\.mp4$/);
 });
 
 test('ordinary downloads optionally save series metadata without retargeting videos or writing episode NFO', async t => {

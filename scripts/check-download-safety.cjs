@@ -64,6 +64,34 @@ async function crashedTemporary(overrides = {}) {
   return { h:restored, temporary, original:h };
 }
 (async () => {
+  await check('numeric download naming keeps both old and new season folders discoverable', async () => {
+    const h = load({ name_format: '剧名 集数 标题' });
+    const seriesTitle = '太玄胎珠传第二十八季';
+    const episodes = [
+      { vid: 'old', vid_index: 1, title: '第一回' },
+      { vid: 'ready', vid_index: 2, title: '第二回' },
+      { vid: 'queued', vid_index: 3, title: '第三回' },
+    ];
+    h.set('seriesRegistry', [{ series_id: 'S', series_title: seriesTitle, episodes }]);
+    const legacyDir = h.context.seriesDownloadDir(h.dir, 'S', seriesTitle, true);
+    const currentDir = h.context.seriesDownloadDir(h.dir, 'S', seriesTitle);
+    assert.match(path.basename(currentDir), /^太玄胎珠传第28季-[a-f0-9]{12}$/);
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.mkdirSync(currentDir, { recursive: true });
+    const legacyFile = path.join(legacyDir, `${seriesTitle} 001 第一回.mp4`);
+    const currentFile = path.join(currentDir, '太玄胎珠传第28季 002 第2回.mp4');
+    file(legacyFile);
+    file(currentFile);
+    const added = await h.handlers['hongguo-download-batch']({}, { seriesId: 'S', seriesTitle, episodes: [episodes[2]] });
+    assert.equal(added.success, true, added.error);
+    assert.equal(h.saved()[0].savePath, path.join(currentDir, '太玄胎珠传第28季 003 第3回.mp4'));
+    assert.equal(h.saved()[0].hongguoInfo.series_title, seriesTitle);
+    const scanned = h.context.collectSeriesEpisodeFiles('S', seriesTitle);
+    assert.deepEqual(Array.from(scanned.ordered, entry => entry.path), [legacyFile, currentFile]);
+    const view = await h.handlers['get-series-episodes']({}, 'S');
+    assert.equal(view.success, true, view.error);
+    assert.deepEqual(Array.from(view.data.episodes.slice(0, 2), episode => episode.savePath), [legacyFile, currentFile]);
+  });
   await check('startup trusts established file identity without re-reading every completed download', async () => {
     const h = load(), one = task('one', h.dir);
     file(one.savePath);

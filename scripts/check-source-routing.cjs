@@ -44,7 +44,8 @@ const checks = [
     for (const value of ['https://hongguoduanju.com.evil.test/', 'http://hongguoduanju.com/', 'https://user@hongguoduanju.com/', 'javascript:alert(1)']) assert.throws(() => context.sourcePageUrl(value));
   }],
   ['different sources and same-title Xifan series use different folders', () => {
-    const context = { path, createHash, sanitizeFolderName: value => value };
+    const { normalizeDownloadNumbers } = require('../src/native/season-title.mjs');
+    const context = { path, createHash, normalizeDownloadNumbers, sanitizeFolderName: value => value };
     vm.runInNewContext(extract('seriesDownloadDir'), context);
     const resolve = context.seriesDownloadDir;
     const official = resolve('/downloads', '123', '同名剧');
