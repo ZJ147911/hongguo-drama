@@ -707,9 +707,17 @@ function DownloadManager({ onNavigate, active = true }) {
   const mergeCandidates = mergeQueueOpen
     ? seriesList.filter(series => downloadedSeries.current.has(String(series.series_id)))
       .sort((a, b) => compareProjectNames(seasonTitle(a.series_title), seasonTitle(b.series_title)))
+      .map(series => {
+        const id = String(series.series_id);
+        const total = Math.max(Number(series.total) || 0, series.episodes?.length || 0);
+        const merged = mergesByProject.get(`series:${id}`)?.some(record =>
+          record.status === 'completed' && record.outputAvailable === true && record.total > 0
+          && record.total >= Math.max(total, Number(record.seriesTotal) || 0));
+        const status = busyMergeIds.has(id) ? '队列中' : merged ? '已合并' : '';
+        return { id, title: series.series_title, status };
+      })
     : [];
-  const selectedMergeIds = mergeCandidates.map(series => String(series.series_id))
-    .filter(id => mergeSelected.has(id) && !busyMergeIds.has(id));
+  const selectedMergeIds = mergeCandidates.filter(({ id, status }) => !status && mergeSelected.has(id)).map(({ id }) => id);
   const detailTasks = viewedProject ? orderedTasks.filter(task => seriesKey(task) === viewedProject.key) : [];
   const task = detailTasks.find(task => task.id === inspectedTaskId && selected.has(task.id))
     || detailTasks.find(task => selected.has(task.id));
@@ -1109,26 +1117,23 @@ function DownloadManager({ onNavigate, active = true }) {
                 <h3>{t("选择剧季")}</h3>
                 <div className="dm-merge-queue-list">
                   {mergeCandidates.length === 0 && <p>{t("暂无可合并的剧集")}</p>}
-                  {mergeCandidates.map(series => {
-                    const id = String(series.series_id);
-                    const busy = busyMergeIds.has(id);
-                    return (
-                      <label className="dm-merge-queue-choice" key={id}>
-                        <input type="checkbox" checked={busy || mergeSelected.has(id)} disabled={merging || busy}
-                          onChange={event => {
-                            const checked = event.target.checked;
-                            setMergeSelected(previous => {
-                              const next = new Set(previous);
-                              if (checked) next.add(id);
-                              else next.delete(id);
-                              return next;
-                            });
-                          }} />
-                        <span>{series.series_title}</span>
-                        {busy && <span className="dm-merge-queue-muted">{t("队列中")}</span>}
-                      </label>
-                    );
-                  })}
+                  {mergeCandidates.map(({ id, title, status }) => (
+                    <label className="dm-merge-queue-choice" data-unavailable={Boolean(status)} key={id}>
+                      <input type="checkbox" checked={status === '队列中' || (!status && mergeSelected.has(id))}
+                        disabled={merging || Boolean(status)}
+                        onChange={event => {
+                          const checked = event.target.checked;
+                          setMergeSelected(previous => {
+                            const next = new Set(previous);
+                            if (checked) next.add(id);
+                            else next.delete(id);
+                            return next;
+                          });
+                        }} />
+                      <span>{title}</span>
+                      {status && <span className="dm-merge-queue-muted">{t(status)}</span>}
+                    </label>
+                  ))}
                 </div>
               </section>
               <section aria-label={t("任务列表")}>

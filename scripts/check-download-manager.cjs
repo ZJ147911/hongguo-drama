@@ -341,13 +341,19 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
   });
   await test('merge task list submits multiple seasons independently of download selection', async () => {
     let submitted, queued = [], staleMain = true;
+    const history = [
+      { id: 'done', seriesId: 'D', status: 'completed', outputAvailable: true, total: 10, seriesTotal: 10 },
+      { id: 'partial', seriesId: 'A', status: 'completed', outputAvailable: true, total: 8, seriesTotal: 10 },
+      { id: 'missing', seriesId: 'B', status: 'completed', outputAvailable: false, total: 10, seriesTotal: 10 },
+    ];
     const ui = mount({
       getSeriesList: async () => [
         { series_id: 'B', series_title: '太玄第十季' },
         { series_id: 'A', series_title: '太玄第二季' },
         { series_id: 'C', series_title: '太玄第十一季', hasDownloadedEpisodes: false },
+        { series_id: 'D', series_title: '太玄第十二季', total: 10 },
       ],
-      getMergeTasks: async () => queued,
+      getMergeTasks: async () => [...queued, ...history],
       enqueueMergeSeries: async (ids, options) => {
         if (staleMain) throw new Error("No handler registered for 'enqueue-merge-series'");
         submitted = { ids: Array.from(ids), options };
@@ -364,9 +370,15 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     ui.button('合并任务').props.onClick();
     ui.render();
     const choices = () => ui.nodes().filter(node => node.props.className === 'dm-merge-queue-choice');
-    assert.deepEqual(choices().map(node => node.children[1].children[0]), ['太玄第二季', '太玄第十季']);
+    assert.deepEqual(choices().map(node => node.children[1].children[0]), ['太玄第二季', '太玄第十季', '太玄第十二季']);
+    const merged = choices()[2];
+    assert.equal(merged.props['data-unavailable'], true);
+    assert.equal(merged.children[0].props.disabled, true);
+    assert.equal(merged.children[0].props.checked, false);
+    assert.equal(merged.children[2].children[0], '已合并');
+    assert.ok(choices().slice(0, 2).every(node => !node.children[0].props.disabled));
     assert.equal(ui.button('加入合并队列').props.disabled, true);
-    choices().forEach(node => node.children[0].props.onChange({ target: { checked: true } }));
+    choices().slice(0, 2).forEach(node => node.children[0].props.onChange({ target: { checked: true } }));
     ui.render();
     await ui.button('加入合并队列 (2)').props.onClick();
     await ui.flush();

@@ -320,6 +320,7 @@ details[open] > .dm-section-toggle { margin-bottom: 6px; }
 .dm-merge-queue-choice + .dm-merge-queue-choice,
 .dm-merge-queue-item + .dm-merge-queue-item { border-top: 1px solid var(--border); }
 .dm-merge-queue-choice input { accent-color: var(--accent); }
+.dm-merge-queue-choice[data-unavailable="true"] { color: var(--text-secondary); background: var(--bg-inset); }
 .dm-merge-queue-choice > span, .dm-merge-queue-item-body { min-width: 0; overflow-wrap: anywhere; }
 .dm-merge-queue-item-body { flex: 1; }
 .dm-merge-queue-item-body small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger); }
