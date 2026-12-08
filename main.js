@@ -118,7 +118,7 @@ let pendingUpdateOperations = 0;
 let quitCleanup = null;
 let quitReady = false;
 let mergeTempCleanup = null;
-const UPDATE_BLOCKED_CHANNELS = new Set(['hongguo-download-batch', 'download-single-episode', 'download-following-episodes', 'download-series-to-nas', 'retry-task', 'retry-tasks', 'resume-all', 'merge-series', 'transcode-for-playback', 'prepare-online-play', 'start-casting', 'save-settings', 'set-boss-key']);
+const UPDATE_BLOCKED_CHANNELS = new Set(['hongguo-download-batch', 'download-single-episode', 'download-following-episodes', 'download-series-to-nas', 'retry-task', 'retry-tasks', 'resume-all', 'merge-series', 'enqueue-merge-series', 'transcode-for-playback', 'prepare-online-play', 'start-casting', 'save-settings', 'set-boss-key']);
 const ipcMain = {
   ...createIpcBoundary({
     rawIpcMain,
@@ -2251,6 +2251,7 @@ ipcMain.handle('dismissed-count', async () => seriesRegistry.filter((s) => s.dis
 // ===== 一键合并（ffmpeg concat 流复制，无损且快）=====
 let mergeTasks = []; // { id, seriesId, seriesTitle, status, progress, output, total, done, error }
 const mergeRuns = new Map();
+let mergeQueueDispatch = null;
 
 function resolveFfmpeg(name) {
   const executable = process.platform === 'win32' ? `${name}.exe` : name;
@@ -3130,9 +3131,14 @@ function collectSeriesEpisodeFiles(seriesId, seriesTitle) {
   };
 }
 
-ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
+async function startSeriesMerge(seriesId, outputName, options, queuedTask = null) {
   try {
     if (mergeTempCleanup) await mergeTempCleanup;
+    const canStart = () => !quitCleanup && !quitReady && !mergeRuns.size
+      && !mergeTasks.some(task => task.status === 'running')
+      && (queuedTask ? mergeTasks.includes(queuedTask)
+        : !mergeQueueDispatch && !mergeTasks.some(task => task.status === 'queued'));
+    if (!canStart()) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
     const sid = String(seriesId);
     const entry = seriesRegistry.find(s => String(s.series_id) === sid);
     const seriesTitle = entry?.series_title || downloadTasks.find(t => String(t.hongguoInfo?.series_id) === sid)?.hongguoInfo.series_title || '未命名短剧';
@@ -3144,12 +3150,12 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
       : [];
     const ffmpegPath = resolveFfmpeg('ffmpeg'), ffprobePath = resolveFfmpeg('ffprobe');
     if (!ffmpegPath || !ffprobePath) return { success: false, error: '未找到完整 FFmpeg 工具，无法检查并合并分集' };
-    if (mergeRuns.size || mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
     let precheckedInfos;
     if (options?.require1080 === true) {
       const below1080 = [];
       precheckedInfos = [];
       for (const episode of ordered) {
+        if (!canStart()) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
         let info;
         try { info = await probeVideoInfo(ffprobePath, episode.path, undefined, true); }
         catch (_) { info = null; }
@@ -3167,7 +3173,7 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
         return { success: false, code: 'MERGE_1080_UNAVAILABLE', error: `${shown}${more}；请选择快速合并或兼容合并。` };
       }
       // Probing yields to other IPC requests; re-check before synchronously creating and saving a task.
-      if (mergeRuns.size || mergeTasks.some(t => t.status === 'running')) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
+      if (!canStart()) return { success: false, error: '已有合并任务正在运行，请等待完成或先取消' };
     }
     const knownIndexes = new Set(ordered.map(episode => episode.vid_index));
     for (const task of downloadTasks) {
@@ -3195,13 +3201,15 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
     const reviewPaths = [...new Set([outDir, ...sourceDirs].flatMap(directory =>
       reviewNames.map(name => path.join(directory, name))))];
     const totalBytes = ordered.reduce((sum, e) => sum + fs.statSync(e.path).size, 0);
-    const id = 'merge_' + randomUUID();
+    const id = queuedTask?.id || 'merge_' + randomUUID();
     const task = { id, seriesId: sid, seriesTitle, output, outputName: path.basename(output), total: ordered.length, seriesTotal: seriesTotal || null,
+      ...(queuedTask && { queuedAt: queuedTask.queuedAt }),
       deleteSourcesAfterMerge: options?.deleteSources === true,
       done: 0, checked: 0, progress: 0, status: 'running', stage: 'checking', stageText: '检查分集', totalBytes,
       totalDuration: 0, codecWarning: '', error: '', startTime: Date.now(), elapsedSeconds: 0, speed: 0, etaSeconds: null };
-    mergeTasks.unshift(task);
-    if (!saveMergeTasks()) { mergeTasks = mergeTasks.filter(t => t.id !== id); return { success: false, error: '无法保存合并任务，请检查存储错误提示后重试' }; }
+    const previous = mergeTasks;
+    mergeTasks = queuedTask ? previous.map(record => record === queuedTask ? task : record) : [task, ...previous];
+    if (!saveMergeTasks()) { mergeTasks = previous; return { success: false, error: '无法保存合并任务，请检查存储错误提示后重试' }; }
     sendToRenderer('merge-task-added', { ...task });
     const { runMerge } = require('./src/native/merge-runner');
     const run = (async () => {
@@ -3253,10 +3261,65 @@ ipcMain.handle('merge-series', async (event, seriesId, outputName, options) => {
           cleanedCount: task.cleanedCount || 0, cleanedBytes: task.cleanedBytes || 0, cleanupWarning: task.cleanupWarning || '',
         });
       }
-    })().catch(error => console.error('[Merge] 任务通知失败:', error.message)).finally(() => mergeRuns.delete(id));
+    })().catch(error => console.error('[Merge] 任务通知失败:', error.message)).finally(() => {
+      mergeRuns.delete(id);
+      pumpMergeQueue();
+    });
     mergeRuns.set(id, run);
     return { success: true, id, output, outputName: task.outputName, count: ordered.length, totalBytes, totalDuration: 0, codecWarning: '' };
   } catch (error) { return { success: false, error: error.message }; }
+}
+
+function pumpMergeQueue() {
+  if (quitCleanup || quitReady || mergeQueueDispatch || mergeRuns.size || mergeTasks.some(task => task.status === 'running')
+    || !mergeTasks.some(task => task.status === 'queued')) return;
+  mergeQueueDispatch = Promise.resolve().then(async () => {
+    while (!quitCleanup && !quitReady && !mergeRuns.size) {
+      const task = mergeTasks.findLast(record => record.status === 'queued');
+      if (!task) break;
+      const result = await startSeriesMerge(task.seriesId, '', task.options, task);
+      if (result.success) {
+        await mergeRuns.get(task.id);
+        continue;
+      }
+      if (quitCleanup || quitReady) break;
+      if (!mergeTasks.includes(task)) continue;
+      const failed = { ...task, status: 'failed', stage: 'failed', error: result.error, endTime: Date.now() };
+      mergeTasks = mergeTasks.map(record => record === task ? failed : record);
+      const saved = saveMergeTasks();
+      sendToRenderer('merge-failed', { id: failed.id, error: failed.error });
+      if (!saved) break;
+    }
+  }).catch(error => console.error('[Merge] 合并队列调度失败:', error.message)).finally(() => {
+    mergeQueueDispatch = null;
+  });
+}
+
+ipcMain.handle('merge-series', (_event, seriesId, outputName, options) => startSeriesMerge(seriesId, outputName, options));
+
+ipcMain.handle('enqueue-merge-series', (_event, seriesIds, options) => {
+  if (!Array.isArray(seriesIds)) return { success: false, error: '请先选择要合并的短剧' };
+  const ids = new Set(seriesIds.filter(id => typeof id === 'string'));
+  const busyIds = new Set(mergeTasks.filter(task => task.status === 'queued' || task.status === 'running' || mergeRuns.has(task.id))
+    .map(task => String(task.seriesId)));
+  const seriesById = new Map(seriesRegistry.map(series => [String(series.series_id), series]));
+  const selected = [...ids].filter(id => !busyIds.has(id)).map(id => seriesById.get(id)).filter(Boolean)
+    .sort((a, b) => seasonTitle(a.series_title).season - seasonTitle(b.series_title).season);
+  if (!selected.length) return { success: false, error: '请选择尚未排队的剧集' };
+  const mergeOptions = { compatible: options?.compatible === true, require1080: options?.require1080 === true };
+  const queued = selected.map(series => ({
+    id: 'merge_' + randomUUID(), seriesId: String(series.series_id), seriesTitle: series.series_title,
+    status: 'queued', stage: 'queued', queuedAt: Date.now(), options: mergeOptions,
+  }));
+  const previous = mergeTasks;
+  mergeTasks = [...queued.reverse(), ...previous];
+  if (!saveMergeTasks()) {
+    mergeTasks = previous;
+    return { success: false, error: '无法保存合并任务，请检查存储错误提示后重试' };
+  }
+  sendToRenderer('merge-task-added', {});
+  pumpMergeQueue();
+  return { success: true, count: queued.length, skipped: ids.size - queued.length };
 });
 
 ipcMain.handle('cancel-merge', async (event, id) => {
@@ -5670,7 +5733,7 @@ const appUpdateIpc = registerAppUpdateIpc({
   getInstallBlocker: () => {
     if (pendingUpdateOperations) return '正在处理任务或保存设置，请稍后再安装更新。';
     if (downloadRuns.size || downloadQueue.length || sourceRetryTimers.size) return '还有下载或等待重试的任务，请先在下载管理中暂停全部任务，再安装更新。';
-    if (mergeTasks.some(task => task.status === 'running') || compatPreparing.size || onlinePreparing.size) return '正在合并或准备视频，请等待完成或取消后再安装更新。';
+    if (mergeQueueDispatch || mergeTasks.some(task => task.status === 'running' || task.status === 'queued') || compatPreparing.size || onlinePreparing.size) return '正在合并或准备视频，请等待完成或取消后再安装更新。';
     if (storageError) return '本地数据保存异常，请先处理保存问题，再安装更新。';
     return '';
   },
@@ -6045,6 +6108,7 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     }
     startupStage = '创建主窗口';
     createWindow();
+    pumpMergeQueue();
     if (proxyStartup.fallback) {
       // 只停自动任务；窗口仍打开，用户可在设置中修复代理或明确关闭代理。
       setTimeout(() => {
@@ -6082,6 +6146,7 @@ app.on('before-quit', event => {
   const pending = [...jobs.map(job => job.promise), ...onlineJobs.map(job => job.promise), ...mergeRuns.values(), ...downloadRuns.values()];
   if (compatClearing) pending.push(compatClearing);
   if (mergeTempCleanup) pending.push(mergeTempCleanup);
+  if (mergeQueueDispatch) pending.push(mergeQueueDispatch);
   const downloading = downloadRuns.size || downloadQueue.length || sourceRetryTimers.size;
   if (!pending.length && !downloading) { bossKey.dispose(); quitReady = true; return; }
   event.preventDefault();
@@ -6095,7 +6160,7 @@ app.on('before-quit', event => {
   for (const job of jobs) cancelCompatJob(job);
   for (const job of onlineJobs) { try { job.controller.abort(); } catch (_) {} }
   for (const task of mergeTasks) {
-    if (task.status !== 'running') continue;
+    if (task.status !== 'running' || task.stage === 'exporting') continue;
     task.cancelled = true;
     require('./src/native/merge-runner').stopMergeChildren(task);
   }

@@ -426,8 +426,11 @@ function getMergeTasks() {
 }
 
 function saveMergeTasks(list) {
-  loadCache().mergeTasks = list || [];
-  flush();
+  const state = loadCache();
+  const previous = state.mergeTasks;
+  state.mergeTasks = list || [];
+  try { flush(); }
+  catch (error) { state.mergeTasks = previous; throw error; }
 }
 
 module.exports = {

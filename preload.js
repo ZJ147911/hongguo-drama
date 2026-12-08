@@ -203,6 +203,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 一键合并
   getFfmpegStatus: () => ipcRenderer.invoke('get-ffmpeg-status'),
   mergeSeries: (seriesId, outputName, options) => ipcRenderer.invoke('merge-series', seriesId, outputName, options),
+  enqueueMergeSeries: (seriesIds, options) => ipcRenderer.invoke('enqueue-merge-series', seriesIds, options),
   cancelMerge: (id) => ipcRenderer.invoke('cancel-merge', id),
   getMergeTasks: () => ipcRenderer.invoke('get-merge-tasks'),
   deleteMergeTask: (id) => ipcRenderer.invoke('delete-merge-task', id),

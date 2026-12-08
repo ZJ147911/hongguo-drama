@@ -105,6 +105,59 @@ const checks = [
     assert.equal(h.run('mergeTasks[0].textFileCount'), 3);
     assert.equal(h.run('mergeTasks[0].seriesTotal'), 4);
   }],
+  ['batch merges run one season at a time and skip duplicate, removed and failed tasks', async () => {
+    const started = [];
+    let finishFirst;
+    const h = fixture('darwin', { mergeRunner: { runMerge: async ({ task }) => {
+      started.push(task.seriesId);
+      if (task.seriesId === 'A') await new Promise(resolve => { finishFirst = resolve; });
+      fs.writeFileSync(task.output, 'merged fixture');
+      Object.assign(task, { totalDuration: 20, hasAudio: false, status: 'completed' });
+    } } });
+    const media = path.join(h.root, 'ep1.mp4');
+    fs.writeFileSync(media, 'fixture');
+    h.context.collectSeriesEpisodeFiles = id => ({ ordered: id === 'B' ? [] : [{ path: media, vid_index: 1 }] });
+    h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
+    h.context.probeVideoInfo = async () => ({ duration: 20, w: 1080, h: 1920, audio: false });
+    h.run("seriesRegistry = ['第二季', '第三季', '第四季', '第十季'].map((name, index) => ({ series_id: 'ABCD'[index], series_title: '短剧' + name }))");
+    const result = await h.handlers['enqueue-merge-series']({}, ['D', 'C', 'B', 'A', 'A'], {});
+    assert.equal(result.count, 4);
+    await flush();
+    assert.deepEqual(started, ['A']);
+    const tasks = await h.handlers['get-merge-tasks']({});
+    assert.equal(tasks.find(task => task.seriesId === 'D').status, 'queued');
+    assert.equal((await h.handlers['enqueue-merge-series']({}, ['A', 'D'], {})).success, false);
+    assert.equal((await h.handlers['delete-merge-task']({}, tasks.find(task => task.seriesId === 'C').id)).success, true);
+    const dispatch = h.run('mergeQueueDispatch');
+    finishFirst();
+    await dispatch;
+    assert.deepEqual(started, ['A', 'D']);
+    const settled = h.state.mergeSaves.at(-1);
+    assert.equal(settled.find(task => task.seriesId === 'A').status, 'completed');
+    assert.match(settled.find(task => task.seriesId === 'B').error, /没有已下载/);
+    assert.equal(settled.find(task => task.seriesId === 'D').status, 'completed');
+    assert.ok(!settled.some(task => task.seriesId === 'C'));
+  }],
+  ['restored waiting merge keeps its identity and resumes after abandoned work is cleaned', async () => {
+    const h = fixture('darwin', { mergeRunner: {
+      cleanupMergeTemps: async () => {},
+      runMerge: async ({ task }) => {
+        assert.equal(task.id, 'queued');
+        fs.writeFileSync(task.output, 'merged fixture');
+        Object.assign(task, { totalDuration: 20, hasAudio: false, status: 'completed' });
+      },
+    } });
+    const media = path.join(h.root, 'ep1.mp4');
+    fs.writeFileSync(media, 'fixture');
+    h.context.collectSeriesEpisodeFiles = () => ({ ordered: [{ path: media, vid_index: 1 }] });
+    h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
+    h.context.probeVideoInfo = async () => ({ duration: 20, w: 1080, h: 1920, audio: false });
+    h.run("store.getMergeTasks = () => [{ id: 'queued', seriesId: 'B', status: 'queued', queuedAt: 1 }, { id: 'interrupted', seriesId: 'A', status: 'running' }]; loadMergeTasks(); pumpMergeQueue();");
+    await h.run('mergeQueueDispatch');
+    const settled = h.state.mergeSaves.at(-1);
+    assert.equal(settled.find(task => task.id === 'interrupted').status, 'stopped');
+    assert.equal(settled.find(task => task.id === 'queued').status, 'completed');
+  }],
   ['startup cleans abandoned merge work only in recorded output directories', async () => {
     const h = fixture(), dir = path.join(h.root, 'series'); fs.mkdirSync(dir);
     for (const name of ['.merge-Ab1234', '.merge-user', '.merge-Zz9876']) fs.mkdirSync(path.join(dir, name));

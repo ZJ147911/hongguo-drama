@@ -30,6 +30,7 @@ const seriesKey = task => {
 const seriesLabel = task => task.hongguoInfo?.series_title || task.title || task.filename || '';
 
 function mergeStatus(task) {
+  if (task?.status === 'queued') return { label: '等待合并', tone: 'pending' };
   if (task?.status === 'running') {
     if (task.stage === 'exporting') return { label: '整理附属文件', tone: 'pending' };
     const checking = task.stage === 'checking';
@@ -55,7 +56,8 @@ const mergeProjectKey = task => task.seriesId != null && task.seriesId !== ''
   ? `series:${task.seriesId}`
   : `merge:${task.id}`;
 const mergePriority = task => {
-  if (task.status === 'running') return 2;
+  if (task.status === 'running') return 3;
+  if (task.status === 'queued') return 2;
   return task.status === 'completed' && task.outputAvailable !== false && task.outputAvailable !== null ? 1 : 0;
 };
 
@@ -140,6 +142,10 @@ function DownloadManager({ onNavigate, active = true }) {
   const [mergeDeleteSources, setMergeDeleteSources] = useState(false);
   const [confirmAsk, setConfirmAsk] = useState(null); // 删除确认（可勾选删除本地文件）
   const [mergeAsk, setMergeAsk] = useState(null);    // 确认框打开时固定目标剧集
+  const [mergeQueueOpen, setMergeQueueOpen] = useState(false);
+  const [mergeSelected, setMergeSelected] = useState(new Set());
+  const [batchMergeMode, setBatchMergeMode] = useState('fast');
+  const [batchMergeError, setBatchMergeError] = useState('');
   const [seriesFilter, setSeriesFilter] = useState('');
   const [orderVersion, setOrderVersion] = useState(0);
   const [loadError, setLoadError] = useState('');
@@ -476,6 +482,33 @@ function DownloadManager({ onNavigate, active = true }) {
     } catch (error) { showToast(error.message || '取消请求失败，请重试', 'error'); }
   };
 
+  const submitMergeBatch = async () => {
+    if (mergeRequestRef.current || !selectedMergeIds.length) return;
+    mergeRequestRef.current = true;
+    setMerging(true);
+    setBatchMergeError('');
+    try {
+      const enqueueMergeSeries = window.electronAPI?.enqueueMergeSeries;
+      if (typeof enqueueMergeSeries !== 'function') {
+        throw new Error('合并队列尚未加载，请重启应用后重试。');
+      }
+      const result = await enqueueMergeSeries(selectedMergeIds, {
+        compatible: batchMergeMode === 'compatible',
+        require1080: batchMergeMode === '1080',
+      });
+      if (!result?.success) throw new Error(result?.error || '无法加入合并队列');
+      setMergeSelected(new Set());
+      await loadMergeTasks();
+    } catch (error) {
+      const message = error?.message || '无法加入合并队列';
+      setBatchMergeError(message.includes("No handler registered for 'enqueue-merge-series'")
+        ? '合并队列尚未加载，请重启应用后重试。' : message);
+    } finally {
+      mergeRequestRef.current = false;
+      setMerging(false);
+    }
+  };
+
   const openMergedFile = async (path) => {
     if (!path) return;
     try {
@@ -504,7 +537,9 @@ function DownloadManager({ onNavigate, active = true }) {
               disabled={!record.output || record.outputAvailable === false}
               onClick={() => openMergedFile(record.output)}><Folder size={16} /></button>
           )}
-          <button type="button" className="icon-btn icon-btn-danger" title={t("移除记录")} aria-label={t("移除记录")}
+          <button type="button" className="icon-btn icon-btn-danger"
+            title={t(record.status === 'queued' ? "移出队列" : "移除记录")}
+            aria-label={t(record.status === 'queued' ? "移出队列" : "移除记录")}
             onClick={() => removeMergeRecord(record.id)}><Trash2 size={16} /></button>
         </>
       )}
@@ -664,7 +699,17 @@ function DownloadManager({ onNavigate, active = true }) {
   const mergeInfoOpen = active && mergeInfoId === currentMerge?.id;
   const viewedSeriesId = String(viewedProject?.seriesId);
   const mergeTarget = downloadedSeries.current.has(viewedSeriesId) ? seriesById.get(viewedSeriesId) : undefined;
-  const mergeBusy = merging || mergeTasks.some(task => task.status === 'running');
+  const runningMerges = mergeTasks.filter(task => task.status === 'running');
+  const waitingMerges = mergeTasks.filter(task => task.status === 'queued').reverse();
+  const activeMerges = [...runningMerges, ...waitingMerges];
+  const busyMergeIds = new Set(activeMerges.map(task => String(task.seriesId)));
+  const mergeBusy = merging || activeMerges.length > 0;
+  const mergeCandidates = mergeQueueOpen
+    ? seriesList.filter(series => downloadedSeries.current.has(String(series.series_id)))
+      .sort((a, b) => compareProjectNames(seasonTitle(a.series_title), seasonTitle(b.series_title)))
+    : [];
+  const selectedMergeIds = mergeCandidates.map(series => String(series.series_id))
+    .filter(id => mergeSelected.has(id) && !busyMergeIds.has(id));
   const detailTasks = viewedProject ? orderedTasks.filter(task => seriesKey(task) === viewedProject.key) : [];
   const task = detailTasks.find(task => task.id === inspectedTaskId && selected.has(task.id))
     || detailTasks.find(task => selected.has(task.id));
@@ -702,7 +747,12 @@ function DownloadManager({ onNavigate, active = true }) {
     [selected, taskById]
   );
 
-  useDialogKeyboard(active && !!(confirmAsk || mergeAsk), () => { setConfirmAsk(null); closeMergeDialog(); }, '.dm-container .player-confirm');
+  const closeMergeQueue = () => { if (!merging) setMergeQueueOpen(false); };
+  useDialogKeyboard(active && !!(confirmAsk || mergeAsk || mergeQueueOpen), () => {
+    setConfirmAsk(null);
+    closeMergeDialog();
+    closeMergeQueue();
+  }, '.dm-container .player-confirm');
 
   return (
     <div className="dm-container">
@@ -759,6 +809,9 @@ function DownloadManager({ onNavigate, active = true }) {
         <button className="btn btn-outline" onClick={clearCompleted} disabled={completedCount === 0}>
           <X size={15} />{t("清空已完成")}</button>
         <button className="btn btn-outline" onClick={clearSelection} disabled={selected.size === 0}>{t("取消选择")}</button>
+        <button type="button" className="btn btn-outline" onClick={() => setMergeQueueOpen(true)}>
+          <Layers size={15} />{t("合并任务")}{activeMerges.length > 0 && ` (${activeMerges.length})`}
+        </button>
         <button
           className="btn btn-outline"
           onClick={async () => {
@@ -1043,6 +1096,80 @@ function DownloadManager({ onNavigate, active = true }) {
       {toast && (
         <div className={`dm-toast dm-toast-${toast.type}`} role={toast.type === 'error' ? 'alert' : 'status'} onClick={() => setToast(null)}>
           {t(toast.text)}
+        </div>
+      )}
+
+      {mergeQueueOpen && (
+        <div className="player-confirm-mask" onClick={closeMergeQueue}>
+          <div className="player-confirm dm-merge-queue" role="dialog" aria-modal="true" aria-labelledby="dm-merge-queue-title"
+            tabIndex={-1} onClick={event => event.stopPropagation()}>
+            <div id="dm-merge-queue-title" className="player-confirm-title"><Layers size={17} />{t("合并任务")}</div>
+            <div className="dm-merge-queue-columns">
+              <section aria-label={t("选择剧季")}>
+                <h3>{t("选择剧季")}</h3>
+                <div className="dm-merge-queue-list">
+                  {mergeCandidates.length === 0 && <p>{t("暂无可合并的剧集")}</p>}
+                  {mergeCandidates.map(series => {
+                    const id = String(series.series_id);
+                    const busy = busyMergeIds.has(id);
+                    return (
+                      <label className="dm-merge-queue-choice" key={id}>
+                        <input type="checkbox" checked={busy || mergeSelected.has(id)} disabled={merging || busy}
+                          onChange={event => {
+                            const checked = event.target.checked;
+                            setMergeSelected(previous => {
+                              const next = new Set(previous);
+                              if (checked) next.add(id);
+                              else next.delete(id);
+                              return next;
+                            });
+                          }} />
+                        <span>{series.series_title}</span>
+                        {busy && <span className="dm-merge-queue-muted">{t("队列中")}</span>}
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+              <section aria-label={t("任务列表")}>
+                <h3>{t("任务列表")}</h3>
+                <div className="dm-merge-queue-list">
+                  {mergeTasks.length === 0 && <p>{t("暂无合并任务")}</p>}
+                  {[...activeMerges, ...mergeTasks.filter(task => task.status !== 'running' && task.status !== 'queued')].map(record => {
+                    const outcome = mergeStatus(record);
+                    return (
+                      <div className="dm-merge-queue-item" key={record.id}>
+                        <div className="dm-merge-queue-item-body">
+                          <span>{record.seriesTitle}</span>
+                          {record.status === 'failed' && record.error && <small title={t(record.error)}>{t(record.error)}</small>}
+                        </div>
+                        <span className={`dm-merge-status status-tag status-${outcome.tone}`}>
+                          {t(outcome.label)}{outcome.percent != null && <> {outcome.percent}%</>}
+                        </span>
+                        {renderMergeActions(record)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+            <p className="dm-merge-queue-muted">{t("每批按季号从小到大逐个合并，使用开始时已下载的分集。")}</p>
+            {batchMergeError && <p className="alert-error" role="alert">{t(batchMergeError)}</p>}
+            <div className="player-confirm-foot">
+              <label className="dm-merge-queue-mode">
+                {t("合并方式")}
+                <select className="input-field" value={batchMergeMode} disabled={merging} onChange={event => setBatchMergeMode(event.target.value)}>
+                  <option value="fast">{t("智能快速合并")}</option>
+                  <option value="compatible">{t("兼容合并（H.264）")}</option>
+                  <option value="1080">{t("高质量分辨率合并")}</option>
+                </select>
+              </label>
+              <button type="button" className="btn btn-outline" onClick={closeMergeQueue} disabled={merging}>{t("关闭")}</button>
+              <button type="button" className="btn btn-primary" onClick={submitMergeBatch} disabled={merging || !selectedMergeIds.length}>
+                {t("加入合并队列")}{selectedMergeIds.length > 0 && ` (${selectedMergeIds.length})`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

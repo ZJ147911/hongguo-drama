@@ -339,6 +339,50 @@ const runningMerge = () => ({ id: 'm', status: 'running', total: 2, done: 0, pro
     assert.deepEqual(stopped, [], 'pause must not target only the filtered tasks');
     ui.unmount();
   });
+  await test('merge task list submits multiple seasons independently of download selection', async () => {
+    let submitted, queued = [], staleMain = true;
+    const ui = mount({
+      getSeriesList: async () => [
+        { series_id: 'B', series_title: '太玄第十季' },
+        { series_id: 'A', series_title: '太玄第二季' },
+        { series_id: 'C', series_title: '太玄第十一季', hasDownloadedEpisodes: false },
+      ],
+      getMergeTasks: async () => queued,
+      enqueueMergeSeries: async (ids, options) => {
+        if (staleMain) throw new Error("No handler registered for 'enqueue-merge-series'");
+        submitted = { ids: Array.from(ids), options };
+        queued = [{ id: 'q', seriesId: 'B', seriesTitle: '太玄第十季', status: 'queued' },
+          { id: 'r', seriesId: 'A', seriesTitle: '太玄第二季', status: 'running' }];
+        return { success: true, count: 2 };
+      },
+      deleteMergeTask: async id => {
+        queued = queued.filter(task => task.id !== id);
+        return { success: true };
+      },
+    });
+    await ui.flush();
+    ui.button('合并任务').props.onClick();
+    ui.render();
+    const choices = () => ui.nodes().filter(node => node.props.className === 'dm-merge-queue-choice');
+    assert.deepEqual(choices().map(node => node.children[1].children[0]), ['太玄第二季', '太玄第十季']);
+    assert.equal(ui.button('加入合并队列').props.disabled, true);
+    choices().forEach(node => node.children[0].props.onChange({ target: { checked: true } }));
+    ui.render();
+    await ui.button('加入合并队列 (2)').props.onClick();
+    await ui.flush();
+    assert.ok(ui.text().includes('合并队列尚未加载，请重启应用后重试。'));
+    staleMain = false;
+    await ui.button('加入合并队列 (2)').props.onClick();
+    await ui.flush();
+    assert.deepEqual(submitted.ids, ['A', 'B']);
+    assert.equal(submitted.options.compatible, false);
+    assert.ok(choices().every(node => node.children[0].props.disabled));
+    assert.ok(ui.text().includes('等待合并'));
+    await ui.find(node => node.props.title === '移出队列').props.onClick();
+    await ui.flush();
+    assert.ok(!ui.text().includes('等待合并'));
+    ui.unmount();
+  });
   await test('whole-series merge needs no checked tasks and identifies its series', async () => {
     let sent;
     const ui = mount({ getDownloadTasks: async () => [task(1, 'completed'), task(2, 'completed')], getSeriesList: async () => [{ series_id: 'A', series_title: '整部示例剧' }], mergeSeries: async (...args) => { sent = args; return { success: true, count: 2, totalBytes: 1000 }; } }); await ui.flush();

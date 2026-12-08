@@ -310,6 +310,28 @@ details[open] > .dm-section-toggle { margin-bottom: 6px; }
 .dm-merge-history summary { width: fit-content; cursor: pointer; }
 .dm-merge-history-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dm-merge-history-item > span { overflow-wrap: anywhere; }
+.player-confirm.dm-merge-queue { width: min(820px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 48px); overflow-y: auto; }
+.dm-merge-queue-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; margin-block: 12px; }
+.dm-merge-queue-columns h3 { margin-bottom: 6px; font-size: 13px; }
+.dm-merge-queue-list { max-height: min(380px, 44vh); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.dm-merge-queue-list > p { padding: 12px; color: var(--text-secondary); }
+.dm-merge-queue-choice,
+.dm-merge-queue-item { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 8px; }
+.dm-merge-queue-choice + .dm-merge-queue-choice,
+.dm-merge-queue-item + .dm-merge-queue-item { border-top: 1px solid var(--border); }
+.dm-merge-queue-choice input { accent-color: var(--accent); }
+.dm-merge-queue-choice > span, .dm-merge-queue-item-body { min-width: 0; overflow-wrap: anywhere; }
+.dm-merge-queue-item-body { flex: 1; }
+.dm-merge-queue-item-body small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger); }
+.dm-merge-queue-muted { color: var(--text-secondary); font-size: 12px; }
+.dm-merge-queue-choice > .dm-merge-queue-muted { margin-inline-start: auto; flex-shrink: 0; }
+.dm-merge-queue-mode { display: flex; align-items: center; gap: 8px; margin-inline-end: auto; }
+.dm-merge-queue-mode select { width: auto; }
+.dm-merge-queue .player-confirm-foot { flex-wrap: wrap; }
+@media (max-width: 620px) {
+  .dm-merge-queue-columns { grid-template-columns: minmax(0, 1fr); }
+  .dm-merge-queue-list { max-height: 26vh; }
+}
 .dm-project-detail-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px; isolation: isolate; }
 .dm-project-placeholder { color: var(--text-secondary); font-size: 13px; }
 .dm-detail-section + .dm-detail-section { margin-top: 16px; }
