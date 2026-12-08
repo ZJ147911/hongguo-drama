@@ -72,7 +72,7 @@ const { createAccountController } = require('./src/native/account-controller');
 const { episodeDisplayTitle } = require('./src/native/xifan');
 const store = require('./src/store');
 const watchHistory = require('./src/native/watch-history');
-const { normalizeDownloadNumbers, seasonTitle } = require('./src/native/season-title.mjs');
+const { normalizeDownloadNumbers, normalizeSeasonNumber, seasonTitle, titleWithoutSeason } = require('./src/native/season-title.mjs');
 const { normalizeCoverUrl } = require('./src/native/cover-url');
 const { createAccountService, safeMessage: accountSafeMessage } = require('./src/native/account-session');
 const seriesSearch = require('./src/native/series-search');
@@ -3086,7 +3086,8 @@ function collectSeriesEpisodeFiles(seriesId, seriesTitle) {
   const mergedPaths = new Set(mergeTasks.filter(task => String(task.seriesId) === sid && task.output && !foreignOutputs.has(task.output)
     && !downloadTasks.some(download => download.savePath === task.output)).map(task => task.output));
   const concatPaths = new Set();
-  const safeTitles = new Set([sanitizeFolderName(seriesTitle), sanitizeFolderName(normalizeDownloadNumbers(seriesTitle))].filter(Boolean));
+  const safeTitles = new Set([seriesTitle, normalizeDownloadNumbers(seriesTitle), normalizeSeasonNumber(seriesTitle)]
+    .map(sanitizeFolderName).filter(Boolean));
   let dir = null, scanFailed = 0;
   for (const directory of directories) {
     let names;
@@ -3183,14 +3184,17 @@ async function startSeriesMerge(seriesId, outputName, options, queuedTask = null
     }
     const seriesTotal = Math.max(seriesEpisodeTotal(entry), knownIndexes.size);
     const incomplete = ordered.length < seriesTotal;
-    const baseName = outputName && String(outputName).trim() ? sanitizeFolderName(normalizeDownloadNumbers(outputName))
-      : `${sanitizeFolderName(normalizeDownloadNumbers(seriesTitle))}_合集`;
+    const customName = String(outputName || '').trim();
+    const normalizedName = sanitizeFolderName(normalizeDownloadNumbers(normalizeSeasonNumber(customName || seriesTitle)));
+    const baseName = customName ? normalizedName : `${normalizedName}_合集`;
     if (!baseName || baseName === '.' || baseName === '..') return { success: false, error: '请输入有效输出名称' };
     const root = String(getCurrentSettings().root || '').trim() || app.getPath('downloads');
     const canonicalDir = seriesDownloadDir(root, sid, seriesTitle);
     const seriesFolders = [canonicalDir, seriesDownloadDir(root, sid, seriesTitle, true)].map(directory => path.basename(directory));
     const sourceDirs = new Set(ordered.map(episode => path.dirname(episode.path)));
-    const outDir = path.resolve([...sourceDirs].find(directory => seriesFolders.includes(path.basename(directory))) || canonicalDir);
+    const seasonDir = [...sourceDirs].find(directory => seriesFolders.includes(path.basename(directory))) || canonicalDir;
+    const collectionFolder = sanitizeFolderName(titleWithoutSeason(seriesTitle)) || '未命名短剧';
+    const outDir = path.resolve(path.dirname(seasonDir), collectionFolder);
     fs.mkdirSync(outDir, { recursive: true });
     if (!fs.lstatSync(outDir).isDirectory()) throw new Error('合集保存目录不可用');
     const outputIdentity = readDirectoryIdentity(outDir);
@@ -3198,11 +3202,12 @@ async function startSeriesMerge(seriesId, outputName, options, queuedTask = null
     const checkOutput = () => validateDirectoryIdentity(outputIdentity, output);
     const reviewNames = [seriesTitle, normalizeDownloadNumbers(seriesTitle)]
       .map(title => `${sanitizeFolderName(title) || '红果短剧'}.reviews.json`);
-    const reviewPaths = [...new Set([outDir, ...sourceDirs].flatMap(directory =>
+    const reviewPaths = [...new Set([seasonDir, ...sourceDirs].flatMap(directory =>
       reviewNames.map(name => path.join(directory, name))))];
     const totalBytes = ordered.reduce((sum, e) => sum + fs.statSync(e.path).size, 0);
     const id = queuedTask?.id || 'merge_' + randomUUID();
     const task = { id, seriesId: sid, seriesTitle, output, outputName: path.basename(output), total: ordered.length, seriesTotal: seriesTotal || null,
+      scopedTemp: true,
       ...(queuedTask && { queuedAt: queuedTask.queuedAt }),
       deleteSourcesAfterMerge: options?.deleteSources === true,
       done: 0, checked: 0, progress: 0, status: 'running', stage: 'checking', stageText: '检查分集', totalBytes,
@@ -3354,8 +3359,9 @@ function loadMergeTasks() {
     mergeTasks = (store.getMergeTasks() || []).map(t => t.status === 'running'
       ? { ...t, status: 'stopped', stage: 'stopped', stageText: '已中断', error: '应用关闭时中断', endTime: Date.now() } : t);
   } catch (_) { mergeTasks = []; }
-  const directories = [...new Set(mergeTasks.filter(task => typeof task.output === 'string' && path.isAbsolute(task.output)).map(task => path.dirname(task.output)))];
-  mergeTempCleanup = require('./src/native/merge-runner').cleanupMergeTemps(directories)
+  const outputs = mergeTasks.filter(task => typeof task.output === 'string' && path.isAbsolute(task.output));
+  const directories = [...new Set(outputs.filter(task => !task.scopedTemp).map(task => path.dirname(task.output)))];
+  mergeTempCleanup = require('./src/native/merge-runner').cleanupMergeTemps(directories, outputs.filter(task => task.scopedTemp))
     .catch(() => console.warn('[Merge] 部分遗留临时文件未能清理'))
     .finally(() => { mergeTempCleanup = null; });
 }

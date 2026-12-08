@@ -29,13 +29,26 @@ function stopMergeChildren(task) {
   }
 }
 
-async function cleanupMergeTemps(directories) {
-  for (const directory of directories) {
+function mergeTempPrefix(id) {
+  return typeof id === 'string' && /^merge_[a-f\d-]{36}$/i.test(id) ? `.merge-${id.slice(6)}-` : '.merge-';
+}
+
+async function cleanupMergeTemps(directories, scopedTasks = []) {
+  const prefixesByDirectory = new Map(directories.map(directory => [directory, new Set(['.merge-'])]));
+  for (const { output, id } of scopedTasks) {
+    const prefix = mergeTempPrefix(id);
+    if (prefix === '.merge-') continue;
+    const directory = path.dirname(output);
+    if (!prefixesByDirectory.has(directory)) prefixesByDirectory.set(directory, new Set());
+    prefixesByDirectory.get(directory).add(prefix);
+  }
+  for (const [directory, prefixes] of prefixesByDirectory) {
     let entries;
     try { entries = await fs.promises.readdir(directory, { withFileTypes: true }); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const entry of entries) {
-      if (!entry.isDirectory() || !/^\.merge-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+      if (!entry.isDirectory() || !/^[A-Za-z0-9]{6}$/.test(entry.name.slice(-6))
+        || !prefixes.has(entry.name.slice(0, -6))) continue;
       const temporary = path.join(directory, entry.name);
       const children = await fs.promises.readdir(temporary, { withFileTypes: true });
       // Only remove our flat work files, never unrelated folders or symbolic links.
@@ -113,7 +126,7 @@ async function runMerge({ task, ordered, outDir, ffmpegPath, ffprobePath, probe,
     } catch (error) { if (error.message.startsWith('磁盘空间不足')) throw error; }
     check();
     checkOutput?.();
-    temporary = await fs.promises.mkdtemp(path.join(outDir, '.merge-'));
+    temporary = await fs.promises.mkdtemp(path.join(outDir, mergeTempPrefix(task.scopedTemp ? task.id : null)));
     let files = ordered.map(e => e.path);
     if (normalize) {
       let encoder = plan.videoMode === 'encode' ? await pickEncoder(ffmpegPath, task) : null;

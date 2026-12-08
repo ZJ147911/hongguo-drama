@@ -4,8 +4,10 @@ const UPPERCASE_ORDINALS = {
   伍: '五', 陆: '六', 陸: '六', 柒: '七', 捌: '八', 玖: '九', 拾: '十', 佰: '百',
 };
 const SEASON_NUMBER_CHARS = `${Object.keys(ORDINAL_DIGITS).join('')}十百${Object.keys(UPPERCASE_ORDINALS).join('')}`;
+const DISPLAY_ORDINAL = `[${SEASON_NUMBER_CHARS}\\d０-９](?:\\s*[${SEASON_NUMBER_CHARS}\\d０-９])*`;
 const SEASON_SUFFIX = new RegExp(
-  `^(.*?)(?:(?:第)?([${SEASON_NUMBER_CHARS}\\d]+)[季部]|\\((?:第)?([${SEASON_NUMBER_CHARS}\\d]+)(?:[季部])?\\)|season(\\d+))$`,
+  `^(.*?)(?:(?:第\\s*)?(${DISPLAY_ORDINAL})\\s*[季部]|[（(]\\s*(?:第\\s*)?(${DISPLAY_ORDINAL})\\s*(?:[季部]\\s*)?[）)]|season\\s*([\\d０-９]+))$`,
+  'di',
 );
 
 function ordinalNumber(value) {
@@ -33,6 +35,22 @@ export function seasonTitle(title) {
   if (match[3] && season > 99) return { base: text, season: 1, explicit: false };
   if (!Number.isSafeInteger(season) || season < 1) return { base: text, season: 1, explicit: false, invalid: true };
   return { base: match[1], season, explicit: true };
+}
+
+export function titleWithoutSeason(title) {
+  const text = String(title || '').trim();
+  if (!seasonTitle(text).explicit) return text;
+  return text.match(SEASON_SUFFIX)?.[1].replace(/[\s:：–—-]+$/, '') || text;
+}
+
+export function normalizeSeasonNumber(title) {
+  const text = String(title || '').trim();
+  const { season, explicit } = seasonTitle(text);
+  if (!explicit) return text;
+  const indices = text.match(SEASON_SUFFIX)?.indices;
+  const ordinal = indices?.[2] || indices?.[3] || indices?.[4];
+  if (!ordinal) return text;
+  return text.slice(0, ordinal[0]) + season + text.slice(ordinal[1]);
 }
 
 export function normalizeDownloadNumbers(name) {

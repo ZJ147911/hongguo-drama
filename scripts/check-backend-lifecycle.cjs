@@ -62,33 +62,35 @@ const checks = [
     h.windows[0].emit('close', { preventDefault() { throw new Error('approved quit must close'); } });
     assert.equal(h.state.quits, 1, 'approved close must not request quit recursively');
   }],
-  ['merge saves video and sidecars in the series folder without overwriting existing files', async () => {
+  ['merge saves video and sidecars in the series collection without overwriting existing files', async () => {
     const h = fixture('darwin', { mergeRunner: { runMerge: async ({ task }) => {
       fs.writeFileSync(task.output, 'merged fixture'); task.totalDuration = 20; task.hasAudio = false; task.status = 'completed';
       return [8, 12];
     } } });
     h.context.probeVideoInfo = async () => ({ duration: 20, w: 1080, h: 1920, audio: false });
-    const inputs = ['ep1.mp4', 'ep3.mp4'].map(name => path.join(h.root, name));
+    const seasonDir = h.context.seriesDownloadDir(h.root, '1', '示例剧：第一季');
+    fs.mkdirSync(seasonDir, { recursive: true });
+    const inputs = ['ep1.mp4', 'ep3.mp4'].map(name => path.join(seasonDir, name));
     for (const input of inputs) fs.writeFileSync(input, 'original');
-    h.context.collectSeriesEpisodeFiles = () => ({ dir: h.root,
+    h.context.collectSeriesEpisodeFiles = () => ({ dir: seasonDir,
       ordered: [{ path: inputs[0], vid_index: 1, completedTask: true }, { path: inputs[1], vid_index: 3 }] });
-    h.run("seriesRegistry = [{ series_id: '1', series_title: '未命名短剧', total: 4 }]");
+    h.run("seriesRegistry = [{ series_id: '1', series_title: '示例剧：第一季', total: 4 }]");
     const [summary] = await h.handlers['get-series-list']({}, { downloadSummary: true });
     assert.equal(summary.hasDownloadedEpisodes, true);
     assert.deepEqual(Array.from(summary.untrackedEpisodeIndexes), [3]);
     h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
-    const dir = h.context.seriesDownloadDir(h.root, '1', '未命名短剧');
-    fs.mkdirSync(dir, { recursive: true });
-    const basename = '未命名短剧_合集_未下齐_已合并2集';
+    const dir = path.join(path.dirname(seasonDir), '示例剧');
+    fs.mkdirSync(dir);
+    const basename = '示例剧：第1季_合集_未下齐_已合并2集';
     fs.writeFileSync(path.join(dir, basename + '.mp4'), 'first');
     fs.writeFileSync(path.join(dir, basename + ' (2).comments.json'), 'second');
     const writeText = (name, kind, index, items) => {
-      fs.writeFileSync(path.join(h.root, name), JSON.stringify({ kind, series_id: '1', episode_index: index, items }));
+      fs.writeFileSync(path.join(seasonDir, name), JSON.stringify({ kind, series_id: '1', episode_index: index, items }));
     };
     writeText('ep1.danmaku.json', 'danmaku', 1, [{ time: 0.25, text: 'first' }]);
     writeText('ep3.danmaku.json', 'danmaku', 3, [{ time: 1.5, text: 'third' }]);
     writeText('ep3.comments.json', 'comments', 3, [{ id: 'example', content: 'comment' }]);
-    writeText('未命名短剧.reviews.json', 'reviews', undefined, [{ content: 'review' }]);
+    writeText('示例剧：第一季.reviews.json', 'reviews', undefined, [{ content: 'review' }]);
     const result = await h.handlers['merge-series']({}, '1');
     assert.equal(result.success, true, result.error);
     assert.equal(result.outputName, basename + ' (3).mp4');
@@ -104,6 +106,7 @@ const checks = [
     assert.equal(readText('reviews').items[0].content, 'review');
     assert.equal(h.run('mergeTasks[0].textFileCount'), 3);
     assert.equal(h.run('mergeTasks[0].seriesTotal'), 4);
+    assert.equal((await h.handlers['get-merge-tasks']({}))[0].outputAvailable, true);
   }],
   ['batch merges run one season at a time and skip duplicate, removed and failed tasks', async () => {
     const started = [];
@@ -119,7 +122,7 @@ const checks = [
     h.context.collectSeriesEpisodeFiles = id => ({ ordered: id === 'B' ? [] : [{ path: media, vid_index: 1 }] });
     h.context.resolveFfmpeg = () => '/fixture/ffmpeg';
     h.context.probeVideoInfo = async () => ({ duration: 20, w: 1080, h: 1920, audio: false });
-    h.run("seriesRegistry = ['第二季', '第三季', '第四季', '第十季'].map((name, index) => ({ series_id: 'ABCD'[index], series_title: '短剧' + name }))");
+    h.run("seriesRegistry = ['第二季', '第三季', '第四季', '第壹拾季'].map((name, index) => ({ series_id: 'ABCD'[index], series_title: '短剧' + name }))");
     const result = await h.handlers['enqueue-merge-series']({}, ['D', 'C', 'B', 'A', 'A'], {});
     assert.equal(result.count, 4);
     await flush();
@@ -136,6 +139,9 @@ const checks = [
     assert.equal(settled.find(task => task.seriesId === 'A').status, 'completed');
     assert.match(settled.find(task => task.seriesId === 'B').error, /没有已下载/);
     assert.equal(settled.find(task => task.seriesId === 'D').status, 'completed');
+    const collection = path.join(h.root, '红果短剧', '短剧');
+    assert.equal(settled.find(task => task.seriesId === 'A').output, path.join(collection, '短剧第2季_合集.mp4'));
+    assert.equal(settled.find(task => task.seriesId === 'D').output, path.join(collection, '短剧第10季_合集.mp4'));
     assert.ok(!settled.some(task => task.seriesId === 'C'));
   }],
   ['restored waiting merge keeps its identity and resumes after abandoned work is cleaned', async () => {
@@ -164,9 +170,23 @@ const checks = [
     fs.writeFileSync(path.join(dir, '.merge-Ab1234', '0.mp4'), 'temporary');
     fs.writeFileSync(path.join(dir, '.merge-Zz9876', 'keep.txt'), 'unrelated');
     fs.writeFileSync(path.join(dir, 'original.mp4'), 'original');
-    h.run('store.getMergeTasks = () => [{ output: ' + JSON.stringify(path.join(dir, '合集.mp4')) + ", status: 'running' }]; loadMergeTasks();");
+    const collection = path.join(h.root, '合集目录');
+    const ownedId = '4a32a93e-8478-4771-bd8e-d160c6e14001', otherId = '4a32a93e-8478-4771-bd8e-d160c6e14002';
+    const owned = path.join(collection, `.merge-${ownedId}-Ab1234`);
+    const other = path.join(collection, `.merge-${otherId}-Ab1234`);
+    for (const temporary of [owned, other]) {
+      fs.mkdirSync(temporary, { recursive: true });
+      fs.writeFileSync(path.join(temporary, 'output.mp4'), 'temporary');
+    }
+    h.context.savedMerges = [
+      { output: path.join(dir, '合集.mp4'), status: 'running' },
+      { id: 'merge_' + ownedId, output: path.join(collection, '合集.mp4'), status: 'running', scopedTemp: true },
+    ];
+    h.run('store.getMergeTasks = () => savedMerges; loadMergeTasks();');
     await h.run('mergeTempCleanup');
     assert.equal(fs.existsSync(path.join(dir, '.merge-Ab1234')), false);
+    assert.equal(fs.existsSync(owned), false);
+    assert.ok(fs.existsSync(other));
     assert.ok(fs.existsSync(path.join(dir, '.merge-user')));
     assert.ok(fs.existsSync(path.join(dir, '.merge-Zz9876', 'keep.txt')));
     assert.equal(fs.readFileSync(path.join(dir, 'original.mp4'), 'utf8'), 'original');
